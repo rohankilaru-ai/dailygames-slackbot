@@ -1,0 +1,1614 @@
+require('dotenv').config();
+const { App } = require('@slack/bolt');
+const cron = require('node-cron');
+const { DateTime } = require('luxon');
+const fs = require('fs');
+const path = require('path');
+
+const app = new App({
+  token: process.env.SLACK_BOT_TOKEN,
+  signingSecret: process.env.SLACK_SIGNING_SECRET,
+  socketMode: true,
+  appToken: process.env.SLACK_APP_TOKEN,
+});
+
+/** Optional. If unset, channels are auto-registered when the bot is added (member_joined_channel). Safe for new workspace deploy. */
+const DAILY_GAMES_CHANNEL_ID = process.env.DAILY_GAMES_CHANNEL_ID;
+const DATA_FILE =
+  process.env.LEADERBOARD_FILE ||
+  path.join(__dirname, '..', 'data', 'leaderboard.json');
+
+function emptyChannelData() {
+  return {
+    wordle: { perPuzzle: {}, perUser: {} },
+    connections: { perPuzzle: {}, perUser: {} },
+    statpadBaseball: { perPuzzle: {} },
+    statpadFootball: { perPuzzle: {} },
+    immaculateBaseball: { perGrid: {}, perUser: {} },
+    immaculateBasketball: { perGrid: {}, perUser: {} },
+    immaculateFootball: { perGrid: {}, perUser: {} },
+    immaculateFooty: { perGrid: {}, perUser: {} },
+  };
+}
+
+function loadData() {
+  try {
+    const raw = fs.readFileSync(DATA_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      typeof parsed.channels === 'object' &&
+      parsed.channels !== null &&
+      !Array.isArray(parsed.channels) &&
+      Array.isArray(parsed.dailyChannels)
+    ) {
+      return parsed;
+    }
+    const migrated = {
+      channels: {},
+      dailyChannels: [],
+    };
+    const legacy = emptyChannelData();
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (parsed.wordle) legacy.wordle = parsed.wordle;
+      if (parsed.connections) legacy.connections = parsed.connections;
+      if (parsed.statpadBaseball) legacy.statpadBaseball = parsed.statpadBaseball;
+      if (parsed.statpadFootball) legacy.statpadFootball = parsed.statpadFootball;
+      if (parsed.immaculateBaseball) legacy.immaculateBaseball = parsed.immaculateBaseball;
+      if (parsed.immaculateBasketball) legacy.immaculateBasketball = parsed.immaculateBasketball;
+      if (parsed.immaculateFootball) legacy.immaculateFootball = parsed.immaculateFootball;
+      if (parsed.immaculateFooty) legacy.immaculateFooty = parsed.immaculateFooty;
+    }
+    const targetId = DAILY_GAMES_CHANNEL_ID || '__legacy__';
+    migrated.channels[targetId] = legacy;
+    if (DAILY_GAMES_CHANNEL_ID) migrated.dailyChannels.push(DAILY_GAMES_CHANNEL_ID);
+    return migrated;
+  } catch (err) {
+    console.error('loadData failed:', err?.message || err);
+    return {
+      channels: {},
+      dailyChannels: [],
+    };
+  }
+}
+
+function getChannelData(channelId) {
+  if (channelId == null || channelId === '') return null;
+  if (!data.channels) data.channels = {};
+  if (!data.channels[channelId]) {
+    data.channels[channelId] = emptyChannelData();
+  }
+  return data.channels[channelId];
+}
+
+function saveData(payload) {
+  try {
+    const dir = path.dirname(DATA_FILE);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(DATA_FILE, JSON.stringify(payload, null, 2), 'utf8');
+    return true;
+  } catch (err) {
+    console.error('saveData failed:', err?.message || err);
+    return false;
+  }
+}
+
+let data = loadData();
+if (data.channels && data.dailyChannels && !data.dailyChannels.length && DAILY_GAMES_CHANNEL_ID) {
+  if (!data.channels[DAILY_GAMES_CHANNEL_ID]) {
+    data.channels[DAILY_GAMES_CHANNEL_ID] = emptyChannelData();
+  }
+  data.dailyChannels.push(DAILY_GAMES_CHANNEL_ID);
+  saveData(data);
+}
+
+function stripMentions(text) {
+  if (text == null || typeof text !== 'string') return '';
+  return text.replace(/<@[^>]+>/g, '').trim();
+}
+
+async function sendEphemeral(client, event, text) {
+  if (!event || !event.channel || !event.user) return;
+  const msg = (text && String(text).trim()) ? String(text).trim() : ' ';
+  try {
+    await client.chat.postEphemeral({
+      channel: event.channel,
+      user: event.user,
+      text: msg,
+    });
+  } catch (err) {
+    console.error('sendEphemeral failed:', err?.message || err);
+  }
+}
+
+/**
+ * Reply in-thread or as ephemeral. In the else branch we must call sendEphemeral
+ * only — never call replyToUser from here (would cause infinite recursion).
+ */
+async function replyToUser(client, event, text) {
+  if (!event || !event.channel || !event.user) return;
+  const msg = (text != null && String(text).trim()) ? String(text).trim() : ' ';
+  try {
+    if (event.thread_ts) {
+      await client.chat.postMessage({
+        channel: event.channel,
+        thread_ts: event.thread_ts,
+        text: msg,
+      });
+    } else {
+      await sendEphemeral(client, event, msg);
+    }
+  } catch (err) {
+    console.error('replyToUser failed:', err?.message || err);
+  }
+}
+
+function getTodayPT() {
+  return DateTime.now().setZone('America/Los_Angeles').toFormat('yyyy-LL-dd');
+}
+
+async function findResultInThread(event, client) {
+  const rootTs = event.thread_ts || event.ts;
+  if (!rootTs || !event.channel) return null;
+
+  let resp;
+  try {
+    resp = await client.conversations.replies({
+      channel: event.channel,
+      ts: rootTs,
+      limit: 50,
+    });
+  } catch (err) {
+    console.error('findResultInThread conversations.replies failed:', err?.message || err);
+    return null;
+  }
+
+  const messages = resp.messages || [];
+  const currentTs = event.ts;
+  const userId = event.user;
+  if (!userId) return null;
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (!m || !m.text) continue;
+    if (m.ts === currentTs) continue;
+    if (parseFloat(m.ts) >= parseFloat(currentTs)) continue;
+    if (m.user !== userId) continue;
+
+    const cleaned = stripMentions(m.text);
+    const parsed = parseGameResult(cleaned);
+    if (parsed) {
+      return parsed;
+    }
+  }
+
+  return null;
+}
+
+function parseGameResult(text) {
+  if (text == null || typeof text !== 'string') return null;
+  text = text.trim();
+  if (!text) return null;
+
+  // Wordle
+  const wordleMatch = text.match(/Wordle\s+([\d,]+)\s+([1-6X])\/6/i);
+  if (wordleMatch) {
+    const puzzleId = wordleMatch[1].replace(/,/g, '');
+    const scoreToken = wordleMatch[2];
+    const solved = scoreToken !== 'X';
+    const attempts = solved ? parseInt(scoreToken, 10) : null;
+    return {
+      game: 'wordle',
+      puzzleId,
+      solved,
+      attempts,
+    };
+  }
+
+  // Sports Connections
+  if (/Connections:\s*Sports Edition/i.test(text)) {
+    const fail = /tough one! can you solve it\?/i.test(text);
+    const puzzleMatch = text.match(/puzzle\s*#\s*(\d+)/i);
+    if (!puzzleMatch) {
+      return null;
+    }
+    const puzzleId = puzzleMatch[1];
+    const timeMatch = text.match(/Time:\s*(\d+):(\d{2})(?::(\d{2}))?/i);
+    let timeSeconds = null;
+    let hasTimer = false;
+    if (timeMatch) {
+      hasTimer = true;
+      const hasHours = Boolean(timeMatch[3]);
+      let hours = 0;
+      let minutes = 0;
+      let seconds = 0;
+      if (hasHours) {
+        hours = parseInt(timeMatch[1], 10);
+        minutes = parseInt(timeMatch[2], 10);
+        seconds = parseInt(timeMatch[3], 10);
+      } else {
+        minutes = parseInt(timeMatch[1], 10);
+        seconds = parseInt(timeMatch[2], 10);
+      }
+      timeSeconds = hours * 3600 + minutes * 60 + seconds;
+    }
+    return {
+      game: 'connections',
+      puzzleId,
+      solved: !fail,
+      timeSeconds,
+      hasTimer,
+    };
+  }
+
+  // Statpad (baseball or football)
+  if (/StatpadGame\s*#\s*\d+/i.test(text)) {
+    const puzzleMatch = text.match(/StatpadGame\s*#\s*(\d+)/i);
+    const puzzleId = puzzleMatch ? puzzleMatch[1] : null;
+    const percentileMatch = text.match(/Percentile:\s*([\d.]+)%/i);
+    const percentile = percentileMatch ? parseFloat(percentileMatch[1]) : null;
+
+    if (/Average Score:/i.test(text)) {
+      const avgMatch = text.match(/Average Score:\s*([.\d]+)\s*BA/i);
+      const avg = avgMatch ? parseFloat(avgMatch[1]) : null;
+      return {
+        game: 'statpadBaseball',
+        puzzleId,
+        avg,
+        percentile,
+      };
+    }
+
+    if (/Total Score:/i.test(text)) {
+      const totalMatch = text.match(/Total Score:\s*(\d+)/i);
+      const totalScore = totalMatch ? parseInt(totalMatch[1], 10) : null;
+      return {
+        game: 'statpadFootball',
+        puzzleId,
+        totalScore,
+        percentile,
+      };
+    }
+  }
+
+  // Immaculate Grid / Footy
+  if (/Immaculate\s+Grid/i.test(text) || /Immaculate\s+Footy/i.test(text)) {
+    // Baseball / men's basketball / football share formats
+    const gridMatch = text.match(
+      /(Immaculate\s+Grid(?:\s*\(Men's\))?|Immaculate\s+Footy)\s+(\d+)\s+([0-9X])\/9/i,
+    );
+    const rarityMatch = text.match(/Rarity:\s*([0-9.]+)/i);
+    const rarity = rarityMatch ? parseFloat(rarityMatch[1]) : null;
+
+    if (!gridMatch) {
+      return null;
+    }
+
+    const label = gridMatch[1];
+    const gridId = gridMatch[2];
+    const guessesToken = gridMatch[3];
+    const solved = guessesToken !== 'X';
+    const guesses = guessesToken === 'X' ? null : parseInt(guessesToken, 10);
+
+    let gameKey = 'immaculateBaseball';
+    const lower = text.toLowerCase();
+
+    if (/immaculate\s+footy/i.test(text) || lower.includes('immaculate footy')) {
+      gameKey = 'immaculateFooty';
+    } else if (/Immaculate\s+Grid\s*\(Men's\)/i.test(label) || lower.includes('basketball/mens')) {
+      gameKey = 'immaculateBasketball';
+    } else if (lower.includes('immaculate grid') && (lower.includes('football') || lower.includes('nfl'))) {
+      gameKey = 'immaculateFootball';
+    } else if (lower.includes(':football:') || lower.includes('immaculate-grid/football')) {
+      gameKey = 'immaculateFootball';
+    } else if (lower.includes(':basketball:')) {
+      gameKey = 'immaculateBasketball';
+    } else if (lower.includes(':baseball:')) {
+      gameKey = 'immaculateBaseball';
+    }
+
+    return {
+      game: gameKey,
+      gridId,
+      rarity,
+      guesses,
+      solved,
+    };
+  }
+
+  return null;
+}
+
+function recordWordleResult(channelId, userId, info) {
+  const { puzzleId, solved, attempts } = info;
+  if (!puzzleId) return { error: 'NO_PUZZLE' };
+  const ch = getChannelData(channelId);
+  if (!ch) return { error: 'NO_CHANNEL' };
+  if (!ch.wordle) ch.wordle = { perPuzzle: {}, perUser: {} };
+  const today = getTodayPT();
+  const perUser = ch.wordle.perUser[userId] || { solvedCount: 0 };
+  if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
+
+  const perPuzzle = ch.wordle.perPuzzle[puzzleId] || { submissions: {} };
+  if (perPuzzle.submissions[userId]) {
+    ch.wordle.perPuzzle[puzzleId] = perPuzzle;
+    return { alreadySubmitted: true };
+  }
+
+  perPuzzle.submissions[userId] = { solved, attempts: attempts || null };
+  ch.wordle.perPuzzle[puzzleId] = perPuzzle;
+  if (solved) perUser.solvedCount += 1;
+  perUser.lastSubmissionDate = today;
+  ch.wordle.perUser[userId] = perUser;
+
+  if (!saveData(data)) return { saveError: true };
+  return { alreadySubmitted: false, solved };
+}
+
+function recordConnectionsResult(channelId, userId, info) {
+  const { puzzleId, solved, timeSeconds, hasTimer } = info;
+  if (!puzzleId) return { error: 'NO_PUZZLE' };
+  const ch = getChannelData(channelId);
+  if (!ch) return { error: 'NO_CHANNEL' };
+  if (!ch.connections) ch.connections = { perPuzzle: {}, perUser: {} };
+  const today = getTodayPT();
+  const perUser = ch.connections.perUser[userId] || { solvedCount: 0 };
+  if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
+
+  const perPuzzle = ch.connections.perPuzzle[puzzleId] || { submissions: {} };
+  if (perPuzzle.submissions[userId]) {
+    ch.connections.perPuzzle[puzzleId] = perPuzzle;
+    return { alreadySubmitted: true };
+  }
+
+  perPuzzle.submissions[userId] = {
+    solved,
+    timeSeconds: hasTimer ? timeSeconds : null,
+    hasTimer: Boolean(hasTimer),
+  };
+  ch.connections.perPuzzle[puzzleId] = perPuzzle;
+  if (solved) perUser.solvedCount += 1;
+  perUser.lastSubmissionDate = today;
+  ch.connections.perUser[userId] = perUser;
+
+  if (!saveData(data)) return { saveError: true };
+  return { alreadySubmitted: false, solved, hasTimer: Boolean(hasTimer) };
+}
+
+function recordStatpadBaseballResult(channelId, userId, info) {
+  const { puzzleId, avg, percentile } = info;
+  if (!puzzleId) return { error: 'NO_PUZZLE' };
+  const ch = getChannelData(channelId);
+  if (!ch) return { error: 'NO_CHANNEL' };
+  if (!ch.statpadBaseball) ch.statpadBaseball = { perPuzzle: {}, perUser: {} };
+  const today = getTodayPT();
+  const perUser = ch.statpadBaseball.perUser[userId] || {};
+  if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
+
+  const perPuzzle = ch.statpadBaseball.perPuzzle[puzzleId] || { submissions: {} };
+  if (perPuzzle.submissions[userId]) {
+    ch.statpadBaseball.perPuzzle[puzzleId] = perPuzzle;
+    return { alreadySubmitted: true };
+  }
+
+  perPuzzle.submissions[userId] = { avg, percentile };
+  ch.statpadBaseball.perPuzzle[puzzleId] = perPuzzle;
+  perUser.lastSubmissionDate = today;
+  ch.statpadBaseball.perUser[userId] = perUser;
+
+  if (!saveData(data)) return { saveError: true };
+  return { alreadySubmitted: false };
+}
+
+function recordStatpadFootballResult(channelId, userId, info) {
+  const { puzzleId, totalScore, percentile } = info;
+  if (!puzzleId) return { error: 'NO_PUZZLE' };
+  const ch = getChannelData(channelId);
+  if (!ch) return { error: 'NO_CHANNEL' };
+  if (!ch.statpadFootball) ch.statpadFootball = { perPuzzle: {}, perUser: {} };
+  const today = getTodayPT();
+  const perUser = ch.statpadFootball.perUser[userId] || {};
+  if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
+
+  const perPuzzle = ch.statpadFootball.perPuzzle[puzzleId] || { submissions: {} };
+  if (perPuzzle.submissions[userId]) {
+    ch.statpadFootball.perPuzzle[puzzleId] = perPuzzle;
+    return { alreadySubmitted: true };
+  }
+
+  perPuzzle.submissions[userId] = { totalScore, percentile };
+  ch.statpadFootball.perPuzzle[puzzleId] = perPuzzle;
+  perUser.lastSubmissionDate = today;
+  ch.statpadFootball.perUser[userId] = perUser;
+
+  if (!saveData(data)) return { saveError: true };
+  return { alreadySubmitted: false };
+}
+
+function recordImmaculateBaseballResult(channelId, userId, info) {
+  const { gridId, rarity, guesses, solved } = info;
+  if (!gridId) return { error: 'NO_GRID' };
+  const ch = getChannelData(channelId);
+  if (!ch) return { error: 'NO_CHANNEL' };
+  if (!ch.immaculateBaseball) ch.immaculateBaseball = { perGrid: {}, perUser: {} };
+  const today = getTodayPT();
+  const perUser = ch.immaculateBaseball.perUser[userId] || { solvedCount: 0 };
+  if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
+
+  const perGrid = ch.immaculateBaseball.perGrid[gridId] || { submissions: {} };
+  if (perGrid.submissions[userId]) {
+    ch.immaculateBaseball.perGrid[gridId] = perGrid;
+    return { alreadySubmitted: true };
+  }
+
+  perGrid.submissions[userId] = { rarity, guesses, solved };
+  ch.immaculateBaseball.perGrid[gridId] = perGrid;
+  if (solved) perUser.solvedCount += 1;
+  perUser.lastSubmissionDate = today;
+  ch.immaculateBaseball.perUser[userId] = perUser;
+
+  if (!saveData(data)) return { saveError: true };
+  return { alreadySubmitted: false, solved };
+}
+
+function recordImmaculateBasketballResult(channelId, userId, info) {
+  const { gridId, rarity, guesses, solved } = info;
+  if (!gridId) return { error: 'NO_GRID' };
+  const ch = getChannelData(channelId);
+  if (!ch) return { error: 'NO_CHANNEL' };
+  if (!ch.immaculateBasketball) ch.immaculateBasketball = { perGrid: {}, perUser: {} };
+  const today = getTodayPT();
+  const perUser = ch.immaculateBasketball.perUser[userId] || { solvedCount: 0 };
+  if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
+
+  const perGrid = ch.immaculateBasketball.perGrid[gridId] || { submissions: {} };
+  if (perGrid.submissions[userId]) {
+    ch.immaculateBasketball.perGrid[gridId] = perGrid;
+    return { alreadySubmitted: true };
+  }
+
+  perGrid.submissions[userId] = { rarity, guesses, solved };
+  ch.immaculateBasketball.perGrid[gridId] = perGrid;
+  if (solved) perUser.solvedCount += 1;
+  perUser.lastSubmissionDate = today;
+  ch.immaculateBasketball.perUser[userId] = perUser;
+
+  if (!saveData(data)) return { saveError: true };
+  return { alreadySubmitted: false, solved };
+}
+
+function recordImmaculateFootballResult(channelId, userId, info) {
+  const { gridId, rarity, guesses, solved } = info;
+  if (!gridId) return { error: 'NO_GRID' };
+  const ch = getChannelData(channelId);
+  if (!ch) return { error: 'NO_CHANNEL' };
+  if (!ch.immaculateFootball) ch.immaculateFootball = { perGrid: {}, perUser: {} };
+  const today = getTodayPT();
+  const perUser = ch.immaculateFootball.perUser[userId] || { solvedCount: 0 };
+  if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
+
+  const perGrid = ch.immaculateFootball.perGrid[gridId] || { submissions: {} };
+  if (perGrid.submissions[userId]) {
+    ch.immaculateFootball.perGrid[gridId] = perGrid;
+    return { alreadySubmitted: true };
+  }
+
+  perGrid.submissions[userId] = { rarity, guesses, solved };
+  ch.immaculateFootball.perGrid[gridId] = perGrid;
+  if (solved) perUser.solvedCount += 1;
+  perUser.lastSubmissionDate = today;
+  ch.immaculateFootball.perUser[userId] = perUser;
+
+  if (!saveData(data)) return { saveError: true };
+  return { alreadySubmitted: false, solved };
+}
+
+function recordImmaculateFootyResult(channelId, userId, info) {
+  const { gridId, rarity, guesses, solved } = info;
+  if (!gridId) return { error: 'NO_GRID' };
+  const ch = getChannelData(channelId);
+  if (!ch) return { error: 'NO_CHANNEL' };
+  if (!ch.immaculateFooty) ch.immaculateFooty = { perGrid: {}, perUser: {} };
+  const today = getTodayPT();
+  const perUser = ch.immaculateFooty.perUser[userId] || { solvedCount: 0 };
+  if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
+
+  const perGrid = ch.immaculateFooty.perGrid[gridId] || { submissions: {} };
+  if (perGrid.submissions[userId]) {
+    ch.immaculateFooty.perGrid[gridId] = perGrid;
+    return { alreadySubmitted: true };
+  }
+
+  perGrid.submissions[userId] = { rarity, guesses, solved };
+  ch.immaculateFooty.perGrid[gridId] = perGrid;
+  if (solved) perUser.solvedCount += 1;
+  perUser.lastSubmissionDate = today;
+  ch.immaculateFooty.perUser[userId] = perUser;
+
+  if (!saveData(data)) return { saveError: true };
+  return { alreadySubmitted: false, solved };
+}
+
+function buildWordleOverallLeaderboard(wordleData, limit = 10) {
+  if (!wordleData || !wordleData.perUser) return [];
+  const entries = Object.entries(wordleData.perUser);
+  entries.sort((a, b) => (b[1]?.solvedCount ?? 0) - (a[1]?.solvedCount ?? 0));
+  return entries.slice(0, Math.max(0, limit)).map(([userId, stats], index) => {
+    return `${index + 1}. <@${userId}> — ${stats?.solvedCount ?? 0} solved`;
+  });
+}
+
+function getLatestPuzzleId(perPuzzle) {
+  const ids = Object.keys(perPuzzle || {});
+  if (!ids.length) return null;
+  const num = (x) => {
+    const n = parseInt(x, 10);
+    return Number.isFinite(n) ? n : 0;
+  };
+  return ids.sort((a, b) => num(b) - num(a))[0];
+}
+
+function buildConnectionsDailyLeaderboard(connectionsData, puzzleId, limit = 10) {
+  if (!connectionsData || !connectionsData.perPuzzle) return [];
+  const puzzle = connectionsData.perPuzzle[puzzleId];
+  if (!puzzle) return [];
+
+  const entries = Object.entries(puzzle.submissions || {}).filter(
+    ([, s]) => s && s.solved && s.timeSeconds != null,
+  );
+  entries.sort((a, b) => (a[1].timeSeconds ?? 0) - (b[1].timeSeconds ?? 0));
+
+  return entries.slice(0, Math.max(0, limit)).map(([userId, stats], index) => {
+    const ts = stats.timeSeconds ?? 0;
+    const mins = Math.floor(ts / 60);
+    const secs = ts % 60;
+    const timeStr = `${mins}:${secs.toString().padStart(2, '0')}`;
+    return `${index + 1}. <@${userId}> — ${timeStr}`;
+  });
+}
+
+function buildConnectionsOverallSolvedLeaderboard(connectionsData, limit = 10) {
+  if (!connectionsData || !connectionsData.perUser) return [];
+  const entries = Object.entries(connectionsData.perUser);
+  entries.sort((a, b) => (b[1]?.solvedCount ?? 0) - (a[1]?.solvedCount ?? 0));
+  return entries.slice(0, Math.max(0, limit)).map(([userId, stats], index) => {
+    return `${index + 1}. <@${userId}> — ${stats?.solvedCount ?? 0} solved`;
+  });
+}
+
+function computeStatpadPoints(perPuzzle, type) {
+  const userPoints = {};
+  const puzzles = perPuzzle || {};
+
+  Object.keys(puzzles).forEach((puzzleId) => {
+    const puzzle = puzzles[puzzleId];
+    if (!puzzle || typeof puzzle.submissions !== 'object') return;
+    const submissions = Object.entries(puzzle.submissions || {}).map(
+      ([userId, stats]) => ({
+        userId,
+        ...stats,
+      }),
+    );
+    if (!submissions.length) return;
+
+    submissions.sort((a, b) => {
+      const pa = a.percentile ?? 0;
+      const pb = b.percentile ?? 0;
+      if (pb !== pa) return pb - pa;
+      if (type === 'baseball') {
+        const aa = a.avg ?? 0;
+        const ab = b.avg ?? 0;
+        return ab - aa;
+      }
+      const ta = a.totalScore ?? 0;
+      const tb = b.totalScore ?? 0;
+      return tb - ta;
+    });
+
+    const ranks = new Map();
+    let lastKey = null;
+    let rank = 0;
+    let index = 0;
+    submissions.forEach((entry) => {
+      index += 1;
+      const key =
+        (entry.percentile ?? 0) +
+        '|' +
+        (type === 'baseball'
+          ? entry.avg ?? 0
+          : entry.totalScore ?? 0);
+      if (key !== lastKey) {
+        rank = index;
+        lastKey = key;
+      }
+      ranks.set(entry.userId, rank);
+    });
+
+    ranks.forEach((r, userId) => {
+      let pts = 0;
+      if (r === 1) pts = 3;
+      else if (r === 2) pts = 2;
+      else if (r === 3) pts = 1;
+      if (!pts) return;
+      userPoints[userId] = (userPoints[userId] || 0) + pts;
+    });
+  });
+
+  return userPoints;
+}
+
+function buildStatpadDailyLeaderboard(perPuzzle, puzzleId, type, limit = 10) {
+  const puzzle = (perPuzzle || {})[puzzleId];
+  if (!puzzle) return [];
+  const submissions = Object.entries(puzzle.submissions || {}).map(
+    ([userId, stats]) => ({ userId, ...stats }),
+  );
+  submissions.sort((a, b) => {
+    const pa = a.percentile ?? 0;
+    const pb = b.percentile ?? 0;
+    if (pb !== pa) return pb - pa;
+    if (type === 'baseball') {
+      const aa = a.avg ?? 0;
+      const ab = b.avg ?? 0;
+      return ab - aa;
+    }
+    const ta = a.totalScore ?? 0;
+    const tb = b.totalScore ?? 0;
+    return tb - ta;
+  });
+
+  return submissions.slice(0, Math.max(0, limit)).map((entry, index) => {
+    const metricText =
+      type === 'baseball'
+        ? `BA ${entry.avg ?? 'n/a'} (${entry.percentile ?? 'n/a'}%)`
+        : `${entry.totalScore ?? 'n/a'} pts (${entry.percentile ?? 'n/a'}%)`;
+    return `${index + 1}. <@${entry.userId}> — ${metricText}`;
+  });
+}
+
+function buildStatpadOverallPointsLeaderboard(perPuzzle, type, limit = 10) {
+  const points = computeStatpadPoints(perPuzzle, type) || {};
+  const entries = Object.entries(points);
+  entries.sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0));
+  return entries.slice(0, Math.max(0, limit)).map(([userId, pts], index) => {
+    return `${index + 1}. <@${userId}> — ${pts ?? 0} pts`;
+  });
+}
+
+function buildImmaculateDailyLeaderboard(perGrid, gridId, limit = 10) {
+  const grid = (perGrid || {})[gridId];
+  if (!grid) return [];
+  const submissions = Object.entries(grid.submissions || {}).map(
+    ([userId, stats]) => ({ userId, ...stats }),
+  );
+  submissions.sort((a, b) => {
+    const ra = a.rarity ?? 0;
+    const rb = b.rarity ?? 0;
+    if (rb !== ra) return rb - ra;
+    const ga = a.guesses ?? 99;
+    const gb = b.guesses ?? 99;
+    return ga - gb;
+  });
+
+  return submissions.slice(0, Math.max(0, limit)).map((entry, index) => {
+    return `${index + 1}. <@${entry.userId}> — rarity ${entry.rarity ?? 'n/a'}, guesses ${entry.guesses ?? 'n/a'}`;
+  });
+}
+
+function buildImmaculateOverallLeaderboard(perUser, limit = 10) {
+  if (!perUser || typeof perUser !== 'object') return [];
+  const entries = Object.entries(perUser);
+  entries.sort((a, b) => (b[1]?.solvedCount ?? 0) - (a[1]?.solvedCount ?? 0));
+  return entries.slice(0, Math.max(0, limit)).map(([userId, stats], index) => {
+    return `${index + 1}. <@${userId}> — ${stats?.solvedCount ?? 0} completed`;
+  });
+}
+
+function getDailyChannelsList() {
+  const list = [...(data.dailyChannels || [])];
+  if (DAILY_GAMES_CHANNEL_ID && !list.includes(DAILY_GAMES_CHANNEL_ID)) {
+    list.push(DAILY_GAMES_CHANNEL_ID);
+  }
+  return list;
+}
+
+const DAILY_GAMES_LIST = [
+  { title: 'Wordle', link: 'http://nytimes.com/games/wordle/index.html' },
+  { title: 'Connections: Sports Edition', link: 'https://www.nytimes.com/athletic/connections-sports-edition/' },
+  { title: 'Statpad Baseball', link: 'https://www.statpadgame.com/' },
+  { title: 'Statpad NFL', link: 'https://www.statpadgame.com/NFL' },
+  { title: 'Immaculate Grid (Baseball)', link: 'https://www.sports-reference.com/immaculate-grid/' },
+  { title: "Immaculate Grid (Men's Basketball)", link: 'https://www.sports-reference.com/immaculate-grid/basketball/mens' },
+  { title: 'Immaculate Grid (Football)', link: 'https://www.sports-reference.com/immaculate-grid/football' },
+  { title: 'Immaculate Footy (Soccer)', link: 'https://www.sports-reference.com/immaculate-footy/' },
+];
+
+async function postDailyGames() {
+  const channelIds = getDailyChannelsList();
+  if (!channelIds.length) {
+    console.warn(
+      'No daily channels registered. Add the bot to a channel (e.g. /invite @YourBot) to start daily posts, or set DAILY_GAMES_CHANNEL_ID in .env.',
+    );
+    return;
+  }
+
+  const today = DateTime.now()
+    .setZone('America/Los_Angeles')
+    .toFormat('yyyy-LL-dd');
+
+  const linksList = DAILY_GAMES_LIST.map(
+    (g) => `• *${g.title}:* <${g.link}|Play>`,
+  ).join('\n');
+
+  const mainText = `*Daily puzzles — ${today}*\n\n${linksList}`;
+  const opts = { unfurl_links: false, unfurl_media: false };
+
+  for (const channelId of channelIds) {
+    if (channelId === '__legacy__') continue;
+    try {
+      await app.client.chat.postMessage({
+        channel: channelId,
+        text: mainText,
+        ...opts,
+        blocks: [
+          { type: 'section', text: { type: 'mrkdwn', text: `*Daily puzzles — ${today}*` } },
+          { type: 'section', text: { type: 'mrkdwn', text: linksList } },
+        ],
+      });
+      await app.client.chat.postMessage({
+        channel: channelId,
+        ...opts,
+        text:
+          ':clipboard: *Post your scores here*\n\nReply below and tag *@SAGBDailyPuzzles* with your result to log your score. You can paste your share (Wordle, Connections, Statpad, Immaculate) and say `log`, or paste the share and @SAGBDailyPuzzles in the same message. I\'ll detect which puzzle it is and update the leaderboard.',
+        blocks: [
+          {
+            type: 'header',
+            text: { type: 'plain_text', text: 'Post your scores here', emoji: true },
+          },
+          { type: 'divider' },
+          {
+            type: 'section',
+            text: {
+              type: 'mrkdwn',
+              text:
+                'Reply below and tag *@SAGBDailyPuzzles* with your result to log your score.\n\n' +
+                '• Paste your share (Wordle, Connections, Statpad, or Immaculate) and say `log`, or\n' +
+                '• Paste the share and @SAGBDailyPuzzles in the same message.\n\n' +
+                "I'll detect which puzzle it is and update the leaderboard.",
+            },
+          },
+        ],
+      });
+      for (const game of DAILY_GAMES_LIST) {
+        await app.client.chat.postMessage({
+          channel: channelId,
+          text: `*${game.title} — discussion*`,
+          ...opts,
+        });
+      }
+      await app.client.chat.postMessage({
+        channel: channelId,
+        ...opts,
+        text:
+          ':trophy: *Leaderboards* — Reply in this thread and tag @SAGBDailyPuzzles with a command to see leaderboards. You can also use @SAGBDailyPuzzles help here. I\'ll reply in this thread (only you see leaderboard content).',
+        blocks: [
+          {
+            type: 'header',
+            text: { type: 'plain_text', text: 'Leaderboards', emoji: true },
+          },
+          { type: 'divider' },
+          {
+            type: 'section',
+            text: {
+              type: 'mrkdwn',
+              text:
+                'Reply in this thread and tag *@SAGBDailyPuzzles* with a command:\n\n' +
+                '• `leaderboard wordle`\n' +
+                '• `leaderboard sports connections`\n' +
+                '• `leaderboard statpad` / `leaderboard statpad nfl`\n' +
+                '• `leaderboard immaculate baseball` (or basketball, football, footy)\n\n' +
+                'You can also use *@SAGBDailyPuzzles help* here. I\'ll reply in this thread.',
+            },
+          },
+        ],
+      });
+    } catch (err) {
+      console.error(`postDailyGames failed for channel ${channelId}:`, err?.message || err);
+    }
+  }
+}
+
+cron.schedule(
+  '0 3 * * *',
+  () => {
+    console.log('Posting daily game messages for new day (3 AM PT).');
+    postDailyGames().catch((err) =>
+      console.error('Error posting daily games', err),
+    );
+  },
+  {
+    timezone: 'America/Los_Angeles',
+  },
+);
+
+app.event('member_joined_channel', async ({ event, context }) => {
+  const botUserId = context?.botUserId;
+  if (!botUserId || event.user !== botUserId) return;
+  const channelId = event.channel;
+  if (channelId == null || channelId === '') return;
+  if (!data.dailyChannels) data.dailyChannels = [];
+  if (!data.dailyChannels.includes(channelId)) {
+    data.dailyChannels.push(channelId);
+  }
+  getChannelData(channelId);
+  saveData(data);
+});
+
+app.command('/dailygame', async ({ ack, respond }) => {
+  try {
+    await ack();
+  } catch (err) {
+    console.error('/dailygame ack failed:', err?.message || err);
+    return;
+  }
+  try {
+    await respond({
+      text:
+        'Today’s puzzles:\n' +
+        '- Wordle: http://nytimes.com/games/wordle/index.html\n' +
+        '- Connections (Sports): https://www.nytimes.com/athletic/connections-sports-edition/\n' +
+        '- Statpad Baseball: https://www.statpadgame.com/\n' +
+        '- Statpad NFL: https://www.statpadgame.com/NFL',
+    });
+  } catch (err) {
+    console.error('/dailygame respond failed:', err?.message || err);
+  }
+});
+
+async function handleLeaderboardQuery(text, event, client) {
+  const channelId = event?.channel;
+  if (channelId == null || channelId === '') {
+    try {
+      await replyToUser(client, event, 'I couldn’t determine the channel. Try again in a channel or thread.');
+    } catch (_) {}
+    return;
+  }
+  const ch = getChannelData(channelId);
+  if (!ch) {
+    try {
+      await replyToUser(client, event, 'I couldn’t load this channel’s data. Try again.');
+    } catch (_) {}
+    return;
+  }
+  const lower = (text || '').toLowerCase();
+
+  if (lower.includes('wordle')) {
+    const overall = buildWordleOverallLeaderboard(ch.wordle);
+    if (!overall.length) {
+      await replyToUser(client, event, 'No Wordle results recorded yet in this channel.');
+      return;
+    }
+    await replyToUser(
+      client,
+      event,
+      '*Wordle overall leaderboard (most solved):*\n' + overall.join('\n'),
+    );
+    return;
+  }
+
+  if (lower.includes('sports') && lower.includes('connection')) {
+    const perPuzzle = (ch.connections && ch.connections.perPuzzle) || {};
+    const latestId = getLatestPuzzleId(perPuzzle);
+    const daily = latestId
+      ? buildConnectionsDailyLeaderboard(ch.connections, latestId)
+      : [];
+    const overall = buildConnectionsOverallSolvedLeaderboard(ch.connections);
+
+    let textOut = '';
+    if (latestId && daily.length) {
+      textOut += `*Connections daily leaderboard (puzzle #${latestId}, fastest times):*\n${daily.join(
+        '\n',
+      )}\n\n`;
+    }
+    if (overall.length) {
+      textOut +=
+        '*Connections overall leaderboard (most solved):*\n' +
+        overall.join('\n');
+    }
+
+    if (!textOut) {
+      textOut = 'No Sports Connections results recorded yet in this channel.';
+    }
+
+    await replyToUser(client, event, textOut);
+    return;
+  }
+
+  if (lower.includes('immaculate') && lower.includes('baseball')) {
+    const perGrid = (ch.immaculateBaseball && ch.immaculateBaseball.perGrid) || {};
+    const latestId = getLatestPuzzleId(perGrid);
+    const daily = latestId
+      ? buildImmaculateDailyLeaderboard(perGrid, latestId)
+      : [];
+    const overall = buildImmaculateOverallLeaderboard(
+      ch.immaculateBaseball && ch.immaculateBaseball.perUser,
+    );
+
+    let textOut = '';
+    if (latestId && daily.length) {
+      textOut += `*Immaculate Baseball daily leaderboard (grid #${latestId}, highest rarity):*\n${daily.join(
+        '\n',
+      )}\n\n`;
+    }
+    if (overall.length) {
+      textOut +=
+        '*Immaculate Baseball overall leaderboard (most grids completed):*\n' +
+        overall.join('\n');
+    }
+    if (!textOut) {
+      textOut = 'No Immaculate Baseball results recorded yet in this channel.';
+    }
+    await replyToUser(client, event, textOut);
+    return;
+  }
+
+  if (
+    lower.includes('immaculate') &&
+    (lower.includes('basketball') || lower.includes("men's"))
+  ) {
+    const perGrid = (ch.immaculateBasketball && ch.immaculateBasketball.perGrid) || {};
+    const latestId = getLatestPuzzleId(perGrid);
+    const daily = latestId
+      ? buildImmaculateDailyLeaderboard(perGrid, latestId)
+      : [];
+    const overall = buildImmaculateOverallLeaderboard(
+      ch.immaculateBasketball && ch.immaculateBasketball.perUser,
+    );
+
+    let textOut = '';
+    if (latestId && daily.length) {
+      textOut += `*Immaculate Men’s Basketball daily leaderboard (grid #${latestId}, highest rarity):*\n${daily.join(
+        '\n',
+      )}\n\n`;
+    }
+    if (overall.length) {
+      textOut +=
+        '*Immaculate Men’s Basketball overall leaderboard (most grids completed):*\n' +
+        overall.join('\n');
+    }
+    if (!textOut) {
+      textOut = 'No Immaculate Men’s Basketball results recorded yet.';
+    }
+    await replyToUser(client, event, textOut);
+    return;
+  }
+
+  if (
+    lower.includes('immaculate') &&
+    (lower.includes('football') || lower.includes('nfl'))
+  ) {
+    const perGrid = (ch.immaculateFootball && ch.immaculateFootball.perGrid) || {};
+    const latestId = getLatestPuzzleId(perGrid);
+    const daily = latestId
+      ? buildImmaculateDailyLeaderboard(perGrid, latestId)
+      : [];
+    const overall = buildImmaculateOverallLeaderboard(
+      ch.immaculateFootball && ch.immaculateFootball.perUser,
+    );
+
+    let textOut = '';
+    if (latestId && daily.length) {
+      textOut += `*Immaculate Football daily leaderboard (grid #${latestId}, highest rarity):*\n${daily.join(
+        '\n',
+      )}\n\n`;
+    }
+    if (overall.length) {
+      textOut +=
+        '*Immaculate Football overall leaderboard (most grids completed):*\n' +
+        overall.join('\n');
+    }
+    if (!textOut) {
+      textOut = 'No Immaculate Football results recorded yet in this channel.';
+    }
+    await replyToUser(client, event, textOut);
+    return;
+  }
+
+  if (
+    lower.includes('immaculate') &&
+    (lower.includes('footy') || lower.includes('soccer'))
+  ) {
+    const perGrid = (ch.immaculateFooty && ch.immaculateFooty.perGrid) || {};
+    const latestId = getLatestPuzzleId(perGrid);
+    const daily = latestId
+      ? buildImmaculateDailyLeaderboard(perGrid, latestId)
+      : [];
+    const overall = buildImmaculateOverallLeaderboard(
+      ch.immaculateFooty && ch.immaculateFooty.perUser,
+    );
+
+    let textOut = '';
+    if (latestId && daily.length) {
+      textOut += `*Immaculate Footy daily leaderboard (grid #${latestId}, highest rarity):*\n${daily.join(
+        '\n',
+      )}\n\n`;
+    }
+    if (overall.length) {
+      textOut +=
+        '*Immaculate Footy overall leaderboard (most grids completed):*\n' +
+        overall.join('\n');
+    }
+    if (!textOut) {
+      textOut = 'No Immaculate Footy results recorded yet in this channel.';
+    }
+    await replyToUser(client, event, textOut);
+    return;
+  }
+
+  if (lower.includes('statpad') && lower.includes('nfl')) {
+    const perPuzzle = (ch.statpadFootball && ch.statpadFootball.perPuzzle) || {};
+    const latestId = getLatestPuzzleId(perPuzzle);
+    const daily = latestId
+      ? buildStatpadDailyLeaderboard(perPuzzle, latestId, 'football')
+      : [];
+    const overall = buildStatpadOverallPointsLeaderboard(
+      perPuzzle,
+      'football',
+    );
+
+    let textOut = '';
+    if (latestId && daily.length) {
+      textOut += `*Statpad NFL daily leaderboard (game #${latestId}):*\n${daily.join(
+        '\n',
+      )}\n\n`;
+    }
+    if (overall.length) {
+      textOut +=
+        '*Statpad NFL season leaderboard (points for daily top 3):*\n' +
+        overall.join('\n');
+    }
+    if (!textOut) {
+      textOut = 'No Statpad NFL results recorded yet in this channel.';
+    }
+    await replyToUser(client, event, textOut);
+    return;
+  }
+
+  if (lower.includes('statpad')) {
+    const perPuzzle = (ch.statpadBaseball && ch.statpadBaseball.perPuzzle) || {};
+    const latestId = getLatestPuzzleId(perPuzzle);
+    const daily = latestId
+      ? buildStatpadDailyLeaderboard(perPuzzle, latestId, 'baseball')
+      : [];
+    const overall = buildStatpadOverallPointsLeaderboard(
+      perPuzzle,
+      'baseball',
+    );
+
+    let textOut = '';
+    if (latestId && daily.length) {
+      textOut += `*Statpad Baseball daily leaderboard (game #${latestId}):*\n${daily.join(
+        '\n',
+      )}\n\n`;
+    }
+    if (overall.length) {
+      textOut +=
+        '*Statpad Baseball season leaderboard (points for daily top 3):*\n' +
+        overall.join('\n');
+    }
+    if (!textOut) {
+      textOut = 'No Statpad Baseball results recorded yet in this channel.';
+    }
+    await replyToUser(client, event, textOut);
+    return;
+  }
+
+  await replyToUser(
+    client,
+    event,
+    'I can show leaderboards for `wordle`, `sports connections`, `statpad`, and `statpad nfl`. For example: `@SAGBDailyPuzzles leaderboard sports connections`.',
+  );
+}
+
+app.event('app_mention', async ({ event, say, client }) => {
+  try {
+  const rawText = event?.text ?? '';
+  const cleaned = stripMentions(rawText);
+  const trimmedLower = cleaned.trim().toLowerCase();
+
+  if (/help\b/i.test(trimmedLower)) {
+    await replyToUser(
+      client,
+      event,
+      [
+        '*SAGB Daily Puzzles — help*',
+        '',
+        'Leaderboards and logged results are *per channel* (each channel has its own).',
+        '',
+        '*Logging results*',
+        '- Reply in a puzzle scores thread with your share (Wordle / Sports Connections / Statpad).',
+        '- Then send `@SAGBDailyPuzzles log` in the same thread, or paste the share and mention together in one message.',
+        '',
+        '*Leaderboards*',
+        '- `@SAGBDailyPuzzles leaderboard wordle` — overall Wordle (most solved).',
+        '- `@SAGBDailyPuzzles leaderboard sports connections` — today’s Sports Connections fastest times + overall solved.',
+        '- `@SAGBDailyPuzzles leaderboard statpad` — Statpad Baseball daily + season points.',
+        '- `@SAGBDailyPuzzles leaderboard statpad nfl` — Statpad NFL daily + season points.',
+        '- `@SAGBDailyPuzzles leaderboard immaculate baseball` — Immaculate Baseball daily rarity + overall completions.',
+        '- `@SAGBDailyPuzzles leaderboard immaculate basketball` — Immaculate Men’s Basketball daily rarity + overall completions.',
+        '- `@SAGBDailyPuzzles leaderboard immaculate football` — Immaculate Football daily rarity + overall completions.',
+        '- `@SAGBDailyPuzzles leaderboard immaculate footy` — Immaculate Footy (soccer) daily rarity + overall completions.',
+        '',
+        '*Other*',
+        '- `@SAGBDailyPuzzles post today` — manually post today’s puzzle + discussion threads.',
+        '- `@SAGBDailyPuzzles post leaderboard hub` — create a dedicated thread to run leaderboard commands in.',
+      ].join('\n'),
+    );
+    return;
+  }
+
+  if (/leaderboard/i.test(cleaned)) {
+    await handleLeaderboardQuery(cleaned, event, client);
+    return;
+  }
+
+  if (/post leaderboard hub/i.test(trimmedLower)) {
+    const channelId = event.channel;
+    if (!channelId) {
+      await replyToUser(client, event, "I couldn’t determine the channel. Try again in a channel.");
+      return;
+    }
+    try {
+      await client.chat.postMessage({
+      channel: channelId,
+      text:
+        '*Leaderboard hub*\n' +
+        'Reply in this thread with `@SAGBDailyPuzzles leaderboard ...` to see private leaderboards without cluttering the main channel.',
+    });
+      await replyToUser(
+        client,
+        event,
+        'Created a Leaderboard hub in this channel. Reply in that thread with leaderboard commands.',
+      );
+    } catch (err) {
+      console.error('post leaderboard hub failed:', err?.message || err);
+      await replyToUser(client, event, "I couldn’t create the Leaderboard hub. Try again later.");
+    }
+    return;
+  }
+
+  if (/post (today|games)/i.test(cleaned)) {
+    try {
+      await postDailyGames();
+      await replyToUser(
+        client,
+        event,
+        'Posted daily game threads for today to all registered channels (including this one if the bot was added here).',
+      );
+    } catch (err) {
+      console.error('post today failed:', err?.message || err);
+      await replyToUser(client, event, "I couldn’t post the daily threads. Try again later.");
+    }
+    return;
+  }
+
+  let parsed = parseGameResult(cleaned);
+  if (!parsed) {
+    parsed = await findResultInThread(event, client);
+  }
+  if (!parsed) {
+    await replyToUser(
+      client,
+      event,
+      'I could not detect a supported game result. Either:\n' +
+        '• Paste your Wordle / Sports Connections / Statpad share *in the same message* where you @mention me, or\n' +
+        '• Reply in the puzzle thread with your share, then send `@SAGBDailyPuzzles log` in the same thread and I will scan your earlier messages there.\n' +
+        'You can also send `@SAGBDailyPuzzles help` to see all commands.',
+    );
+    return;
+  }
+
+  const channelId = event.channel;
+  const userId = event.user;
+  if (!channelId || !userId) {
+    await replyToUser(client, event, "I couldn’t determine who or where you’re messaging from. Try again in a channel or thread.");
+    return;
+  }
+  if (!getChannelData(channelId)) {
+    await replyToUser(client, event, "I couldn’t load this channel’s data. Try again.");
+    return;
+  }
+  let result;
+
+  if (parsed.game === 'wordle') {
+    result = recordWordleResult(channelId, userId, parsed);
+    if (result.saveError) {
+      await replyToUser(client, event, "Your result was recorded but failed to save. Please try again in a moment.");
+      return;
+    }
+    if (result.alreadySubmittedToday) {
+      await replyToUser(client, event, "You already submitted a result for Wordle today. Only one submission per game per day (Pacific time) is allowed.");
+      return;
+    }
+    if (result.alreadySubmitted) {
+      await replyToUser(
+        client,
+        event,
+        `You already submitted a Wordle result for puzzle ${parsed.puzzleId}. I only count your first @mention.`,
+      );
+      return;
+    }
+    if (result.error === 'NO_PUZZLE') {
+      await replyToUser(
+        client,
+        event,
+        'I could not find a Wordle puzzle number in that message.',
+      );
+      return;
+    }
+    if (result.solved) {
+      await replyToUser(
+        client,
+        event,
+        `Recorded your Wordle ${parsed.puzzleId} result. Nice solve! I only count your first @mention for each puzzle.`,
+      );
+    } else {
+      await replyToUser(
+        client,
+        event,
+        `Recorded your Wordle ${parsed.puzzleId} attempt. This one didn’t get solved, but it still counts as a game played.`,
+      );
+    }
+    return;
+  }
+
+  if (parsed.game === 'connections') {
+    result = recordConnectionsResult(channelId, userId, parsed);
+    if (result.saveError) {
+      await replyToUser(client, event, "Your result was recorded but failed to save. Please try again in a moment.");
+      return;
+    }
+    if (result.alreadySubmittedToday) {
+      await replyToUser(client, event, "You already submitted a result for Sports Connections today. Only one submission per game per day (Pacific time) is allowed.");
+      return;
+    }
+    if (result.alreadySubmitted) {
+      await replyToUser(
+        client,
+        event,
+        `You already submitted a Sports Connections result for puzzle #${parsed.puzzleId}. I only count your first @mention.`,
+      );
+      return;
+    }
+    if (result.error === 'NO_PUZZLE') {
+      await replyToUser(
+        client,
+        event,
+        'I could not find a Sports Connections puzzle number in that message.',
+      );
+      return;
+    }
+    if (result.solved) {
+      if (result.hasTimer && parsed.timeSeconds != null) {
+        const mins = Math.floor(parsed.timeSeconds / 60);
+        const secs = parsed.timeSeconds % 60;
+        const timeStr = `${mins}:${secs.toString().padStart(2, '0')}`;
+        await replyToUser(
+          client,
+          event,
+          `Recorded your Sports Connections puzzle #${parsed.puzzleId} result with time ${timeStr}. I only count your first @mention per puzzle.`,
+        );
+      } else {
+        await replyToUser(
+          client,
+          event,
+          `Recorded your Sports Connections puzzle #${parsed.puzzleId} result. I only count your first @mention per puzzle.`,
+        );
+      }
+    } else {
+      await replyToUser(
+        client,
+        event,
+        `Recorded your Sports Connections puzzle #${parsed.puzzleId} attempt (not solved).`,
+      );
+    }
+    return;
+  }
+
+  if (parsed.game === 'statpadBaseball') {
+    result = recordStatpadBaseballResult(channelId, userId, parsed);
+    if (result.saveError) {
+      await replyToUser(client, event, "Your result was recorded but failed to save. Please try again in a moment.");
+      return;
+    }
+    if (result.alreadySubmittedToday) {
+      await replyToUser(client, event, "You already submitted a result for Statpad Baseball today. Only one submission per game per day (Pacific time) is allowed.");
+      return;
+    }
+    if (result.alreadySubmitted) {
+      await replyToUser(
+        client,
+        event,
+        `You already submitted a Statpad Baseball result for game #${parsed.puzzleId}. I only count your first @mention.`,
+      );
+      return;
+    }
+    if (result.error === 'NO_PUZZLE') {
+      await replyToUser(
+        client,
+        event,
+        'I could not find a Statpad Baseball game number in that message.',
+      );
+      return;
+    }
+    await replyToUser(
+      client,
+      event,
+      `Recorded your Statpad Baseball game #${parsed.puzzleId} result (BA ${parsed.avg ?? 'n/a'}, percentile ${parsed.percentile ?? 'n/a'}%).`,
+    );
+    return;
+  }
+
+  if (parsed.game === 'statpadFootball') {
+    result = recordStatpadFootballResult(channelId, userId, parsed);
+    if (result.saveError) {
+      await replyToUser(client, event, "Your result was recorded but failed to save. Please try again in a moment.");
+      return;
+    }
+    if (result.alreadySubmittedToday) {
+      await replyToUser(client, event, "You already submitted a result for Statpad NFL today. Only one submission per game per day (Pacific time) is allowed.");
+      return;
+    }
+    if (result.alreadySubmitted) {
+      await replyToUser(
+        client,
+        event,
+        `You already submitted a Statpad NFL result for game #${parsed.puzzleId}. I only count your first @mention.`,
+      );
+      return;
+    }
+    if (result.error === 'NO_PUZZLE') {
+      await replyToUser(
+        client,
+        event,
+        'I could not find a Statpad NFL game number in that message.',
+      );
+      return;
+    }
+    await replyToUser(
+      client,
+      event,
+      `Recorded your Statpad NFL game #${parsed.puzzleId} result (total score ${parsed.totalScore ?? 'n/a'}, percentile ${parsed.percentile ?? 'n/a'}%).`,
+    );
+    return;
+  }
+
+  if (parsed.game === 'immaculateBaseball') {
+    result = recordImmaculateBaseballResult(channelId, userId, parsed);
+    if (result.saveError) {
+      await replyToUser(client, event, "Your result was recorded but failed to save. Please try again in a moment.");
+      return;
+    }
+    if (result.alreadySubmittedToday) {
+      await replyToUser(client, event, "You already submitted a result for Immaculate Baseball today. Only one submission per game per day (Pacific time) is allowed.");
+      return;
+    }
+    if (result.alreadySubmitted) {
+      await replyToUser(
+        client,
+        event,
+        `You already submitted an Immaculate Baseball result for grid #${parsed.gridId}. I only count your first @mention.`,
+      );
+      return;
+    }
+    if (result.error === 'NO_GRID') {
+      await replyToUser(client, event, 'I could not find an Immaculate Baseball grid number in that message.');
+      return;
+    }
+    await replyToUser(
+      client,
+      event,
+      `Recorded your Immaculate Baseball grid #${parsed.gridId} (rarity ${parsed.rarity ?? 'n/a'}, ${parsed.guesses ?? 'n/a'} guesses).`,
+    );
+    return;
+  }
+
+  if (parsed.game === 'immaculateBasketball') {
+    result = recordImmaculateBasketballResult(channelId, userId, parsed);
+    if (result.saveError) {
+      await replyToUser(client, event, "Your result was recorded but failed to save. Please try again in a moment.");
+      return;
+    }
+    if (result.alreadySubmittedToday) {
+      await replyToUser(client, event, "You already submitted a result for Immaculate Men's Basketball today. Only one submission per game per day (Pacific time) is allowed.");
+      return;
+    }
+    if (result.alreadySubmitted) {
+      await replyToUser(
+        client,
+        event,
+        `You already submitted an Immaculate Men's Basketball result for grid #${parsed.gridId}. I only count your first @mention.`,
+      );
+      return;
+    }
+    if (result.error === 'NO_GRID') {
+      await replyToUser(client, event, "I could not find an Immaculate Men's Basketball grid number in that message.");
+      return;
+    }
+    await replyToUser(
+      client,
+      event,
+      `Recorded your Immaculate Men's Basketball grid #${parsed.gridId} (rarity ${parsed.rarity ?? 'n/a'}, ${parsed.guesses ?? 'n/a'} guesses).`,
+    );
+    return;
+  }
+
+  if (parsed.game === 'immaculateFootball') {
+    result = recordImmaculateFootballResult(channelId, userId, parsed);
+    if (result.saveError) {
+      await replyToUser(client, event, "Your result was recorded but failed to save. Please try again in a moment.");
+      return;
+    }
+    if (result.alreadySubmittedToday) {
+      await replyToUser(client, event, "You already submitted a result for Immaculate Football today. Only one submission per game per day (Pacific time) is allowed.");
+      return;
+    }
+    if (result.alreadySubmitted) {
+      await replyToUser(
+        client,
+        event,
+        `You already submitted an Immaculate Football result for grid #${parsed.gridId}. I only count your first @mention.`,
+      );
+      return;
+    }
+    if (result.error === 'NO_GRID') {
+      await replyToUser(client, event, 'I could not find an Immaculate Football grid number in that message.');
+      return;
+    }
+    await replyToUser(
+      client,
+      event,
+      `Recorded your Immaculate Football grid #${parsed.gridId} (rarity ${parsed.rarity ?? 'n/a'}, ${parsed.guesses ?? 'n/a'} guesses).`,
+    );
+    return;
+  }
+
+  if (parsed.game === 'immaculateFooty') {
+    result = recordImmaculateFootyResult(channelId, userId, parsed);
+    if (result.saveError) {
+      await replyToUser(client, event, "Your result was recorded but failed to save. Please try again in a moment.");
+      return;
+    }
+    if (result.alreadySubmittedToday) {
+      await replyToUser(client, event, "You already submitted a result for Immaculate Footy today. Only one submission per game per day (Pacific time) is allowed.");
+      return;
+    }
+    if (result.alreadySubmitted) {
+      await replyToUser(
+        client,
+        event,
+        `You already submitted an Immaculate Footy result for grid #${parsed.gridId}. I only count your first @mention.`,
+      );
+      return;
+    }
+    if (result.error === 'NO_GRID') {
+      await replyToUser(client, event, 'I could not find an Immaculate Footy grid number in that message.');
+      return;
+    }
+    await replyToUser(
+      client,
+      event,
+      `Recorded your Immaculate Footy grid #${parsed.gridId} (rarity ${parsed.rarity ?? 'n/a'}, ${parsed.guesses ?? 'n/a'} guesses).`,
+    );
+    return;
+  }
+
+  if (!trimmedLower) {
+    await replyToUser(
+      client,
+      event,
+      'Hi! You can share a Wordle, Sports Connections, or Statpad result and @mention me to record it, or ask for a leaderboard (e.g. `leaderboard wordle`). Try `@SAGBDailyPuzzles help` for more.',
+    );
+    return;
+  }
+
+  await replyToUser(
+    client,
+    event,
+    'I support Wordle, Sports Connections, and Statpad (baseball + NFL). Share a result with an @mention, or say `leaderboard wordle`, `leaderboard sports connections`, `leaderboard statpad`, or `leaderboard statpad nfl`.',
+  );
+  } catch (err) {
+    console.error('app_mention handler error:', err?.message || err);
+    try {
+      if (client && event) await replyToUser(client, event, "Something went wrong. Try again or say `@SAGBDailyPuzzles help`.");
+    } catch (_) {}
+  }
+});
+
+app.message(/^(hi|hello|hey)\s*dailygames?/i, async ({ message, say, client }) => {
+  try {
+    const text = `Hey <@${message.user}>! Share a game result and @mention me to log it, or ask me for a leaderboard.`;
+    if (message.thread_ts) {
+      await client.chat.postMessage({
+        channel: message.channel,
+        thread_ts: message.thread_ts,
+        text,
+      });
+    } else {
+      await say({ text });
+    }
+  } catch (err) {
+    console.error('app.message (hi dailygames) failed:', err?.message || err);
+  }
+});
+
+function runTests() {
+  let passed = 0;
+  let failed = 0;
+  function ok(cond, name) {
+    if (cond) passed++;
+    else { failed++; console.error('FAIL:', name); }
+  }
+  function same(a, b, name) {
+    const eq = a === b || (typeof a === 'object' && a && b && JSON.stringify(a) === JSON.stringify(b));
+    if (eq) passed++;
+    else { failed++; console.error('FAIL:', name, 'got', a, 'expected', b); }
+  }
+
+  if (parseGameResult(null) !== null) { failed++; console.error('FAIL: parseGameResult(null)'); } else passed++;
+  if (parseGameResult(undefined) !== null) { failed++; console.error('FAIL: parseGameResult(undefined)'); } else passed++;
+  if (parseGameResult('') !== null) { failed++; console.error('FAIL: parseGameResult(empty)'); } else passed++;
+  if (parseGameResult(123) !== null) { failed++; console.error('FAIL: parseGameResult(123)'); } else passed++;
+  const w = parseGameResult('Wordle 1,718 5/6');
+  ok(w && w.game === 'wordle' && w.puzzleId === '1718' && w.solved === true, 'parseGameResult Wordle');
+  const w2 = parseGameResult('  Wordle 1721 X/6  ');
+  ok(w2 && w2.game === 'wordle' && w2.solved === false, 'parseGameResult Wordle fail');
+  const c = parseGameResult('Connections: Sports Edition\nPuzzle #42\nTime: 1:23');
+  ok(c && c.game === 'connections' && c.puzzleId === '42', 'parseGameResult Connections');
+  if (parseGameResult('nonsense') !== null) { failed++; console.error('FAIL: parseGameResult(nonsense)'); } else passed++;
+
+  same(stripMentions(null), '', 'stripMentions null');
+  same(stripMentions(undefined), '', 'stripMentions undefined');
+  same(stripMentions(123), '', 'stripMentions number');
+  same(stripMentions('  <@U123> hello  '), 'hello', 'stripMentions with mention');
+
+  same(getLatestPuzzleId(null), null, 'getLatestPuzzleId null');
+  same(getLatestPuzzleId({}), null, 'getLatestPuzzleId empty');
+  same(getLatestPuzzleId({ '1': {}, '2': {}, '10': {} }), '10', 'getLatestPuzzleId numeric sort');
+
+  const emptyCh = emptyChannelData();
+  ok(emptyCh.wordle && emptyCh.wordle.perPuzzle && emptyCh.wordle.perUser, 'emptyChannelData wordle');
+  ok(Array.isArray(buildWordleOverallLeaderboard(null)), 'buildWordle overall null');
+  ok(Array.isArray(buildWordleOverallLeaderboard({})), 'buildWordle overall empty');
+  ok(buildWordleOverallLeaderboard({ perUser: { U1: { solvedCount: 5 } } }).length === 1, 'buildWordle one entry');
+
+  ok(Array.isArray(buildImmaculateOverallLeaderboard(null)), 'buildImmaculate overall null');
+  ok(Array.isArray(buildImmaculateOverallLeaderboard({})), 'buildImmaculate overall empty');
+
+  console.log(`Tests: ${passed} passed, ${failed} failed`);
+  if (failed > 0) throw new Error(`${failed} tests failed`);
+}
+
+if (process.env.RUN_TESTS === '1') {
+  try {
+    runTests();
+    process.exit(0);
+  } catch (err) {
+    console.error(err?.message || err);
+    process.exit(1);
+  }
+} else {
+  (async () => {
+    try {
+      await app.start();
+      console.log('Daily Games Slack bot is running.');
+    } catch (err) {
+      console.error('Failed to start app:', err?.message || err);
+      process.exitCode = 1;
+    }
+  })();
+}
