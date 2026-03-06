@@ -12,8 +12,17 @@ const app = new App({
   appToken: process.env.SLACK_APP_TOKEN,
 });
 
-/** Optional. If unset, channels are auto-registered when the bot is added (member_joined_channel). Safe for new workspace deploy. */
-const DAILY_GAMES_CHANNEL_ID = process.env.DAILY_GAMES_CHANNEL_ID;
+/** Optional. One channel ID or comma-separated list (e.g. C123,C456). Auto-register also happens on member_joined_channel. */
+function getDailyChannelIdsFromEnv() {
+  try {
+    const raw = process.env.DAILY_GAMES_CHANNEL_ID;
+    if (raw == null || raw === '') return [];
+    return String(raw).split(',').map((id) => id.trim()).filter(Boolean);
+  } catch (_) {
+    return [];
+  }
+}
+const DAILY_GAMES_CHANNEL_IDS = getDailyChannelIdsFromEnv();
 const DATA_FILE =
   process.env.LEADERBOARD_FILE ||
   path.join(__dirname, '..', 'data', 'leaderboard.json');
@@ -61,9 +70,11 @@ function loadData() {
       if (parsed.immaculateFootball) legacy.immaculateFootball = parsed.immaculateFootball;
       if (parsed.immaculateFooty) legacy.immaculateFooty = parsed.immaculateFooty;
     }
-    const targetId = DAILY_GAMES_CHANNEL_ID || '__legacy__';
+    const targetId = DAILY_GAMES_CHANNEL_IDS[0] || '__legacy__';
     migrated.channels[targetId] = legacy;
-    if (DAILY_GAMES_CHANNEL_ID) migrated.dailyChannels.push(DAILY_GAMES_CHANNEL_ID);
+    DAILY_GAMES_CHANNEL_IDS.forEach((id) => {
+      if (!migrated.dailyChannels.includes(id)) migrated.dailyChannels.push(id);
+    });
     return migrated;
   } catch (err) {
     if (err.code !== 'ENOENT') {
@@ -100,12 +111,16 @@ function saveData(payload) {
 }
 
 let data = loadData();
-if (data.channels && data.dailyChannels && !data.dailyChannels.length && DAILY_GAMES_CHANNEL_ID) {
-  if (!data.channels[DAILY_GAMES_CHANNEL_ID]) {
-    data.channels[DAILY_GAMES_CHANNEL_ID] = emptyChannelData();
+try {
+  if (data.channels && data.dailyChannels && !data.dailyChannels.length && DAILY_GAMES_CHANNEL_IDS.length) {
+    DAILY_GAMES_CHANNEL_IDS.forEach((channelId) => {
+      if (!data.channels[channelId]) data.channels[channelId] = emptyChannelData();
+      if (!data.dailyChannels.includes(channelId)) data.dailyChannels.push(channelId);
+    });
+    saveData(data);
   }
-  data.dailyChannels.push(DAILY_GAMES_CHANNEL_ID);
-  saveData(data);
+} catch (err) {
+  console.error('Startup init failed:', err?.message || err);
 }
 
 function stripMentions(text) {
@@ -712,9 +727,9 @@ function buildImmaculateOverallLeaderboard(perUser, limit = 10) {
 
 function getDailyChannelsList() {
   const list = [...(data.dailyChannels || [])];
-  if (DAILY_GAMES_CHANNEL_ID && !list.includes(DAILY_GAMES_CHANNEL_ID)) {
-    list.push(DAILY_GAMES_CHANNEL_ID);
-  }
+  DAILY_GAMES_CHANNEL_IDS.forEach((id) => {
+    if (id && !list.includes(id)) list.push(id);
+  });
   return list;
 }
 
@@ -735,7 +750,7 @@ async function postDailyGames() {
     console.warn(
       'No daily channels registered. Add the bot to a channel (e.g. /invite @YourBot) to start daily posts, or set DAILY_GAMES_CHANNEL_ID in .env.',
     );
-    return;
+    return 0;
   }
 
   const today = DateTime.now()
@@ -822,6 +837,7 @@ async function postDailyGames() {
       console.error(`postDailyGames failed for channel ${channelId}:`, err?.message || err);
     }
   }
+  return channelIds.filter((id) => id !== '__legacy__').length;
 }
 
 cron.schedule(
@@ -1116,40 +1132,39 @@ async function handleLeaderboardQuery(text, event, client) {
   );
 }
 
+const HELP_RESPONSE = [
+  '*SAGB Daily Puzzles — help*',
+  '',
+  'Leaderboards and logged results are *per channel* (each channel has its own).',
+  '',
+  '*Logging results*',
+  '- Reply in a puzzle scores thread with your share (Wordle / Sports Connections / Statpad).',
+  '- Then send `@SAGBDailyPuzzles log` in the same thread, or paste the share and mention together in one message.',
+  '',
+  '*Leaderboards*',
+  '- `@SAGBDailyPuzzles leaderboard wordle` — overall Wordle (most solved).',
+  '- `@SAGBDailyPuzzles leaderboard sports connections` — today’s Sports Connections fastest times + overall solved.',
+  '- `@SAGBDailyPuzzles leaderboard statpad` — Statpad Baseball daily + season points.',
+  '- `@SAGBDailyPuzzles leaderboard statpad nfl` — Statpad NFL daily + season points.',
+  '- `@SAGBDailyPuzzles leaderboard immaculate baseball` — Immaculate Baseball daily rarity + overall completions.',
+  '- `@SAGBDailyPuzzles leaderboard immaculate basketball` — Immaculate Men’s Basketball daily rarity + overall completions.',
+  '- `@SAGBDailyPuzzles leaderboard immaculate football` — Immaculate Football daily rarity + overall completions.',
+  '- `@SAGBDailyPuzzles leaderboard immaculate footy` — Immaculate Footy (soccer) daily rarity + overall completions.',
+  '',
+  '*Other*',
+  '- `@SAGBDailyPuzzles post today` — manually post today’s puzzle + discussion threads.',
+  '- `@SAGBDailyPuzzles post leaderboard hub` — create a dedicated thread to run leaderboard commands in.',
+].join('\n');
+
 app.event('app_mention', async ({ event, say, client }) => {
   try {
+  console.log('[app_mention] received', event.channel, event.user, (event.text || '').slice(0, 50));
   const rawText = event?.text ?? '';
   const cleaned = stripMentions(rawText);
   const trimmedLower = cleaned.trim().toLowerCase();
 
   if (/help\b/i.test(trimmedLower)) {
-    await replyToUser(
-      client,
-      event,
-      [
-        '*SAGB Daily Puzzles — help*',
-        '',
-        'Leaderboards and logged results are *per channel* (each channel has its own).',
-        '',
-        '*Logging results*',
-        '- Reply in a puzzle scores thread with your share (Wordle / Sports Connections / Statpad).',
-        '- Then send `@SAGBDailyPuzzles log` in the same thread, or paste the share and mention together in one message.',
-        '',
-        '*Leaderboards*',
-        '- `@SAGBDailyPuzzles leaderboard wordle` — overall Wordle (most solved).',
-        '- `@SAGBDailyPuzzles leaderboard sports connections` — today’s Sports Connections fastest times + overall solved.',
-        '- `@SAGBDailyPuzzles leaderboard statpad` — Statpad Baseball daily + season points.',
-        '- `@SAGBDailyPuzzles leaderboard statpad nfl` — Statpad NFL daily + season points.',
-        '- `@SAGBDailyPuzzles leaderboard immaculate baseball` — Immaculate Baseball daily rarity + overall completions.',
-        '- `@SAGBDailyPuzzles leaderboard immaculate basketball` — Immaculate Men’s Basketball daily rarity + overall completions.',
-        '- `@SAGBDailyPuzzles leaderboard immaculate football` — Immaculate Football daily rarity + overall completions.',
-        '- `@SAGBDailyPuzzles leaderboard immaculate footy` — Immaculate Footy (soccer) daily rarity + overall completions.',
-        '',
-        '*Other*',
-        '- `@SAGBDailyPuzzles post today` — manually post today’s puzzle + discussion threads.',
-        '- `@SAGBDailyPuzzles post leaderboard hub` — create a dedicated thread to run leaderboard commands in.',
-      ].join('\n'),
-    );
+    await replyToUser(client, event, HELP_RESPONSE);
     return;
   }
 
@@ -1185,12 +1200,23 @@ app.event('app_mention', async ({ event, say, client }) => {
 
   if (/post (today|games)/i.test(cleaned)) {
     try {
-      await postDailyGames();
-      await replyToUser(
-        client,
-        event,
-        'Posted daily game threads for today to all registered channels (including this one if the bot was added here).',
-      );
+      const numChannels = await postDailyGames();
+      if (numChannels === 0) {
+        await replyToUser(
+          client,
+          event,
+          "No channels are registered for daily posts right now. On Railway (and after any deploy/restart) the list resets, so the only reliable fix is to set the channel ID in Railway:\n\n" +
+            "1. In Slack: right‑click the channel → *View channel details* → copy the *Channel ID* (e.g. `C01234ABCD`).\n" +
+            "2. In Railway: your service → *Variables* → add `DAILY_GAMES_CHANNEL_ID` = that channel ID (or several IDs comma‑separated, e.g. `C111,C222,C333`).\n" +
+            "3. Redeploy. Then “post today” and the 3 AM daily run will post to that channel.",
+        );
+      } else {
+        await replyToUser(
+          client,
+          event,
+          `Posted daily game threads for today to ${numChannels} channel(s).`,
+        );
+      }
     } catch (err) {
       console.error('post today failed:', err?.message || err);
       await replyToUser(client, event, "I couldn’t post the daily threads. Try again later.");
@@ -1545,6 +1571,31 @@ app.message(/^(hi|hello|hey)\s*dailygames?/i, async ({ message, say, client }) =
     }
   } catch (err) {
     console.error('app.message (hi dailygames) failed:', err?.message || err);
+  }
+});
+
+// DM: "help" and "leaderboard" (Slack often doesn't send app_mention in 1:1 DMs)
+app.message(/help|leaderboard/i, async ({ message, client }) => {
+  if (message.bot_id) return;
+  const text = (message.text || '').trim();
+  if (!text) return;
+  try {
+    const res = await client.conversations.info({ channel: message.channel });
+    if (!res.ok || !res.channel || !res.channel.is_im) return;
+  } catch (_) {
+    return;
+  }
+  const event = { channel: message.channel, user: message.user, thread_ts: message.thread_ts };
+  try {
+    if (/help/i.test(text)) {
+      await replyToUser(client, event, HELP_RESPONSE);
+      return;
+    }
+    if (/leaderboard/i.test(text)) {
+      await handleLeaderboardQuery(text, event, client);
+    }
+  } catch (err) {
+    console.error('app.message (DM help/leaderboard) failed:', err?.message || err);
   }
 });
 

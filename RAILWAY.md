@@ -78,7 +78,11 @@ You need:
    SLACK_APP_TOKEN=xapp-your-actual-app-token
    ```
 
-4. Save. Railway will **redeploy** the service when you change variables.
+4. **Daily posts on Railway:** The list of “channels I was invited to” does *not* persist across deploys (the app’s data file is reset). So for “post today” and the 3 AM daily run to work, add:
+   - **Variable:** `DAILY_GAMES_CHANNEL_ID`
+   - **Value:** One channel ID, or several comma‑separated (e.g. `C01234ABCD` or `C111,C222,C333`). In Slack: right‑click the channel → **View channel details** → copy the **Channel ID**.
+
+5. Save. Railway will **redeploy** the service when you change variables.
 
 ---
 

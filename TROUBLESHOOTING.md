@@ -16,11 +16,12 @@
 - **Socket Mode:** **On**, with an App-Level Token (scope `connections:write`). That token is `SLACK_APP_TOKEN` (starts with `xapp-`).
 - After changing **scopes or events**, click **Install to Workspace** (or Reinstall). Then copy the **new** Bot User OAuth Token and set it as `SLACK_BOT_TOKEN` in Railway again.
 
-## 3. Where you’re testing
+## 3. Where you’re testing & “@bot help” did nothing
 
-- The bot only responds in **channels it’s in** or in **DMs with the app**.
-- In the channel, run: `/invite @SAGBDailyPuzzles` (use your bot’s name if different).
-- Then in that same channel type: `@SAGBDailyPuzzles help`. You should get a reply (or an ephemeral message only you see).
+- **Use the real bot name:** e.g. `@SAGBDailyPuzzles help`, not literally “@bot”.
+- **Channel:** The bot must be in the channel. Run `/invite @SAGBDailyPuzzles`, then in that channel type `@SAGBDailyPuzzles help`.
+- **Reply is “Only visible to you”:** In a channel (no thread), the bot sends an **ephemeral** reply. Look for a gray “Only visible to you” area — the help text is there.
+- **DM with the bot:** If you’re in a 1:1 DM with the app and said “help”, the bot now handles that too. Try “help” or “leaderboard” in the DM. If it still doesn’t respond, use a **channel** and `@SAGBDailyPuzzles help` instead.
 
 ## 4. Quick checklist
 
