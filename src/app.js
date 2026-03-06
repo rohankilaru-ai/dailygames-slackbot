@@ -66,7 +66,9 @@ function loadData() {
     if (DAILY_GAMES_CHANNEL_ID) migrated.dailyChannels.push(DAILY_GAMES_CHANNEL_ID);
     return migrated;
   } catch (err) {
-    console.error('loadData failed:', err?.message || err);
+    if (err.code !== 'ENOENT') {
+      console.error('loadData failed:', err?.message || err);
+    }
     return {
       channels: {},
       dailyChannels: [],
