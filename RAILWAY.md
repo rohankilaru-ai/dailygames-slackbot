@@ -84,6 +84,19 @@ You need:
 
 5. Save. Railway will **redeploy** the service when you change variables.
 
+**Variables persist** — once set, they stay for this project. You only re-enter if you create a new project or new service.
+
+**To avoid re-typing in the dashboard:**
+
+- **Paste in Raw Editor:** In the service → **Variables** → **RAW Editor**, paste your whole block (e.g. copy from your local `.env`). Fill in real values, then paste. Railway keeps them.
+- **Push from your machine:** Keep a local `.env` (copy from `.env.example`, add real tokens). From the repo root, run:
+  ```bash
+  npm i -g @railway/cli
+  railway link
+  ./scripts/railway-push-env.sh
+  ```
+  After `railway link` once (pick your project/service), any time you change `.env` you can run `./scripts/railway-push-env.sh` and Railway gets the updates. Don’t commit `.env` (it’s in `.gitignore`).
+
 ---
 
 ## Step 4: Deploy and check logs
@@ -98,6 +111,22 @@ You need:
    ```
 
 4. If you see errors about tokens or “invalid_auth”, double-check the three variables (no extra spaces, full token values).
+
+---
+
+## Keep the bot running 24/7 (disable Serverless)
+
+**Closing the Railway dashboard tab in your browser does not stop your app.** The bot runs on Railway’s servers; your computer can be off.
+
+If the bot goes offline when you’re not using it, Railway may be putting the service to **sleep** (Serverless). A slept service wakes on the next request but your Slack bot needs to be **always on** to keep the Socket Mode connection alive.
+
+**To keep the service running constantly:**
+
+1. In the Railway project, click your **service**.
+2. Go to **Settings** → **Deploy** → **Serverless**.
+3. Turn **off** “Enable Serverless” (so the service is always on and never auto-sleeps).
+
+With Serverless disabled, the bot will run 24/7. You can close the Railway tab anytime; the app keeps running.
 
 ---
 
@@ -129,6 +158,7 @@ No need to open a port or set a “web” command — the bot uses Socket Mode a
 | Build fails | Check the **Deployments** tab and build logs. Ensure `package.json` and `src/app.js` are in the repo and that the root is the repo root. |
 | “Invalid token” or “not_authed” in logs | Re-copy each token from the Slack app (OAuth & Permissions for bot token, Basic Information for signing secret, Socket Mode for app token). No quotes in Variables. |
 | Bot doesn’t respond in Slack | Confirm the bot is **invited to the channel** (`/invite @BotName`). Check Railway logs for errors. |
+| Bot stops when I close the tab / after a while | Closing the browser tab doesn’t stop the app. If the bot goes offline, **disable Serverless**: Service → Settings → Deploy → Serverless → turn off “Enable Serverless”. |
 | Redeploy to pick up code changes | Push to the same branch (e.g. `main`); Railway will redeploy. Or trigger a manual redeploy from the Deployments tab. |
 
 ---

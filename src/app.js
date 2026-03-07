@@ -270,7 +270,7 @@ function parseGameResult(text) {
     const percentile = percentileMatch ? parseFloat(percentileMatch[1]) : null;
 
     if (/Average Score:/i.test(text)) {
-      const avgMatch = text.match(/Average Score:\s*([.\d]+)\s*BA/i);
+      const avgMatch = text.match(/Average Score:\s*([.\d]+)[\s\S]*?BA/i);
       const avg = avgMatch ? parseFloat(avgMatch[1]) : null;
       return {
         game: 'statpadBaseball',
@@ -550,12 +550,28 @@ function recordImmaculateFootyResult(channelId, userId, info) {
   return { alreadySubmitted: false, solved };
 }
 
+/** Assigns 1-based ranks; ties get the same rank (e.g. 1, 1, 3). */
+function assignRanks(sortedEntries, getValue) {
+  const limit = Math.max(0, sortedEntries.length);
+  const result = [];
+  let rank = 0;
+  let lastValue = undefined;
+  for (let i = 0; i < limit; i++) {
+    const v = getValue(sortedEntries[i]);
+    if (i === 0 || v !== lastValue) rank = i + 1;
+    lastValue = v;
+    result.push({ rank, entry: sortedEntries[i] });
+  }
+  return result;
+}
+
 function buildWordleOverallLeaderboard(wordleData, limit = 10) {
   if (!wordleData || !wordleData.perUser) return [];
   const entries = Object.entries(wordleData.perUser);
   entries.sort((a, b) => (b[1]?.solvedCount ?? 0) - (a[1]?.solvedCount ?? 0));
-  return entries.slice(0, Math.max(0, limit)).map(([userId, stats], index) => {
-    return `${index + 1}. <@${userId}> — ${stats?.solvedCount ?? 0} solved`;
+  const sliced = entries.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e[1]?.solvedCount ?? 0).map(({ rank, entry: [userId, stats] }) => {
+    return `${rank}. <@${userId}> — ${stats?.solvedCount ?? 0} solved`;
   });
 }
 
@@ -579,12 +595,13 @@ function buildConnectionsDailyLeaderboard(connectionsData, puzzleId, limit = 10)
   );
   entries.sort((a, b) => (a[1].timeSeconds ?? 0) - (b[1].timeSeconds ?? 0));
 
-  return entries.slice(0, Math.max(0, limit)).map(([userId, stats], index) => {
+  const sliced = entries.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e[1].timeSeconds ?? 0).map(({ rank, entry: [userId, stats] }) => {
     const ts = stats.timeSeconds ?? 0;
     const mins = Math.floor(ts / 60);
     const secs = ts % 60;
     const timeStr = `${mins}:${secs.toString().padStart(2, '0')}`;
-    return `${index + 1}. <@${userId}> — ${timeStr}`;
+    return `${rank}. <@${userId}> — ${timeStr}`;
   });
 }
 
@@ -592,8 +609,9 @@ function buildConnectionsOverallSolvedLeaderboard(connectionsData, limit = 10) {
   if (!connectionsData || !connectionsData.perUser) return [];
   const entries = Object.entries(connectionsData.perUser);
   entries.sort((a, b) => (b[1]?.solvedCount ?? 0) - (a[1]?.solvedCount ?? 0));
-  return entries.slice(0, Math.max(0, limit)).map(([userId, stats], index) => {
-    return `${index + 1}. <@${userId}> — ${stats?.solvedCount ?? 0} solved`;
+  const sliced = entries.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e[1]?.solvedCount ?? 0).map(({ rank, entry: [userId, stats] }) => {
+    return `${rank}. <@${userId}> — ${stats?.solvedCount ?? 0} solved`;
   });
 }
 
@@ -612,35 +630,24 @@ function computeStatpadPoints(perPuzzle, type) {
     );
     if (!submissions.length) return;
 
+    // Rank by percentile only (TDs, runs, yards, BA, etc. vary by puzzle and aren't comparable)
     submissions.sort((a, b) => {
       const pa = a.percentile ?? 0;
       const pb = b.percentile ?? 0;
       if (pb !== pa) return pb - pa;
-      if (type === 'baseball') {
-        const aa = a.avg ?? 0;
-        const ab = b.avg ?? 0;
-        return ab - aa;
-      }
-      const ta = a.totalScore ?? 0;
-      const tb = b.totalScore ?? 0;
-      return tb - ta;
+      return (a.userId || '').localeCompare(b.userId || '');
     });
 
     const ranks = new Map();
-    let lastKey = null;
+    let lastPercentile = null;
     let rank = 0;
     let index = 0;
     submissions.forEach((entry) => {
       index += 1;
-      const key =
-        (entry.percentile ?? 0) +
-        '|' +
-        (type === 'baseball'
-          ? entry.avg ?? 0
-          : entry.totalScore ?? 0);
-      if (key !== lastKey) {
+      const pct = entry.percentile ?? 0;
+      if (pct !== lastPercentile) {
         rank = index;
-        lastKey = key;
+        lastPercentile = pct;
       }
       ranks.set(entry.userId, rank);
     });
@@ -664,26 +671,22 @@ function buildStatpadDailyLeaderboard(perPuzzle, puzzleId, type, limit = 10) {
   const submissions = Object.entries(puzzle.submissions || {}).map(
     ([userId, stats]) => ({ userId, ...stats }),
   );
+  // Rank by percentile only (stats like TDs, runs, yards vary by puzzle)
   submissions.sort((a, b) => {
     const pa = a.percentile ?? 0;
     const pb = b.percentile ?? 0;
     if (pb !== pa) return pb - pa;
-    if (type === 'baseball') {
-      const aa = a.avg ?? 0;
-      const ab = b.avg ?? 0;
-      return ab - aa;
-    }
-    const ta = a.totalScore ?? 0;
-    const tb = b.totalScore ?? 0;
-    return tb - ta;
+    return (a.userId || '').localeCompare(b.userId || '');
   });
 
-  return submissions.slice(0, Math.max(0, limit)).map((entry, index) => {
-    const metricText =
+  const sliced = submissions.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e.percentile ?? 0).map(({ rank, entry }) => {
+    const pct = entry.percentile ?? 'n/a';
+    const extra =
       type === 'baseball'
-        ? `BA ${entry.avg ?? 'n/a'} (${entry.percentile ?? 'n/a'}%)`
-        : `${entry.totalScore ?? 'n/a'} pts (${entry.percentile ?? 'n/a'}%)`;
-    return `${index + 1}. <@${entry.userId}> — ${metricText}`;
+        ? (entry.avg != null ? `, BA ${entry.avg}` : '')
+        : (entry.totalScore != null ? `, ${entry.totalScore} pts` : '');
+    return `${rank}. <@${entry.userId}> — ${pct}%${extra}`;
   });
 }
 
@@ -691,8 +694,9 @@ function buildStatpadOverallPointsLeaderboard(perPuzzle, type, limit = 10) {
   const points = computeStatpadPoints(perPuzzle, type) || {};
   const entries = Object.entries(points);
   entries.sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0));
-  return entries.slice(0, Math.max(0, limit)).map(([userId, pts], index) => {
-    return `${index + 1}. <@${userId}> — ${pts ?? 0} pts`;
+  const sliced = entries.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e[1] ?? 0).map(({ rank, entry: [userId, pts] }) => {
+    return `${rank}. <@${userId}> — ${pts ?? 0} pts`;
   });
 }
 
@@ -711,8 +715,10 @@ function buildImmaculateDailyLeaderboard(perGrid, gridId, limit = 10) {
     return ga - gb;
   });
 
-  return submissions.slice(0, Math.max(0, limit)).map((entry, index) => {
-    return `${index + 1}. <@${entry.userId}> — rarity ${entry.rarity ?? 'n/a'}, guesses ${entry.guesses ?? 'n/a'}`;
+  const sliced = submissions.slice(0, Math.max(0, limit));
+  const getValue = (e) => `${e.rarity ?? 0}|${e.guesses ?? 99}`;
+  return assignRanks(sliced, getValue).map(({ rank, entry }) => {
+    return `${rank}. <@${entry.userId}> — rarity ${entry.rarity ?? 'n/a'}, guesses ${entry.guesses ?? 'n/a'}`;
   });
 }
 
@@ -720,8 +726,9 @@ function buildImmaculateOverallLeaderboard(perUser, limit = 10) {
   if (!perUser || typeof perUser !== 'object') return [];
   const entries = Object.entries(perUser);
   entries.sort((a, b) => (b[1]?.solvedCount ?? 0) - (a[1]?.solvedCount ?? 0));
-  return entries.slice(0, Math.max(0, limit)).map(([userId, stats], index) => {
-    return `${index + 1}. <@${userId}> — ${stats?.solvedCount ?? 0} completed`;
+  const sliced = entries.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e[1]?.solvedCount ?? 0).map(({ rank, entry: [userId, stats] }) => {
+    return `${rank}. <@${userId}> — ${stats?.solvedCount ?? 0} completed`;
   });
 }
 
@@ -913,7 +920,7 @@ async function handleLeaderboardQuery(text, event, client) {
     await replyToUser(
       client,
       event,
-      '*Wordle overall leaderboard (most solved):*\n' + overall.join('\n'),
+      '*Wordle overall leaderboard (most solved; ties = same rank):*\n' + overall.join('\n'),
     );
     return;
   }
@@ -928,13 +935,13 @@ async function handleLeaderboardQuery(text, event, client) {
 
     let textOut = '';
     if (latestId && daily.length) {
-      textOut += `*Connections daily leaderboard (puzzle #${latestId}, fastest times):*\n${daily.join(
+      textOut += `*Connections daily leaderboard (puzzle #${latestId}, fastest times; ties = same rank):*\n${daily.join(
         '\n',
       )}\n\n`;
     }
     if (overall.length) {
       textOut +=
-        '*Connections overall leaderboard (most solved):*\n' +
+        '*Connections overall leaderboard (most solved; ties = same rank):*\n' +
         overall.join('\n');
     }
 
@@ -958,13 +965,13 @@ async function handleLeaderboardQuery(text, event, client) {
 
     let textOut = '';
     if (latestId && daily.length) {
-      textOut += `*Immaculate Baseball daily leaderboard (grid #${latestId}, highest rarity):*\n${daily.join(
+      textOut += `*Immaculate Baseball daily leaderboard (grid #${latestId}, highest rarity; ties = same rank):*\n${daily.join(
         '\n',
       )}\n\n`;
     }
     if (overall.length) {
       textOut +=
-        '*Immaculate Baseball overall leaderboard (most grids completed):*\n' +
+        '*Immaculate Baseball overall leaderboard (most grids completed; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
@@ -989,13 +996,13 @@ async function handleLeaderboardQuery(text, event, client) {
 
     let textOut = '';
     if (latestId && daily.length) {
-      textOut += `*Immaculate Men’s Basketball daily leaderboard (grid #${latestId}, highest rarity):*\n${daily.join(
+      textOut += `*Immaculate Men’s Basketball daily leaderboard (grid #${latestId}, highest rarity; ties = same rank):*\n${daily.join(
         '\n',
       )}\n\n`;
     }
     if (overall.length) {
       textOut +=
-        '*Immaculate Men’s Basketball overall leaderboard (most grids completed):*\n' +
+        '*Immaculate Men’s Basketball overall leaderboard (most grids completed; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
@@ -1020,13 +1027,13 @@ async function handleLeaderboardQuery(text, event, client) {
 
     let textOut = '';
     if (latestId && daily.length) {
-      textOut += `*Immaculate Football daily leaderboard (grid #${latestId}, highest rarity):*\n${daily.join(
+      textOut += `*Immaculate Football daily leaderboard (grid #${latestId}, highest rarity; ties = same rank):*\n${daily.join(
         '\n',
       )}\n\n`;
     }
     if (overall.length) {
       textOut +=
-        '*Immaculate Football overall leaderboard (most grids completed):*\n' +
+        '*Immaculate Football overall leaderboard (most grids completed; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
@@ -1051,13 +1058,13 @@ async function handleLeaderboardQuery(text, event, client) {
 
     let textOut = '';
     if (latestId && daily.length) {
-      textOut += `*Immaculate Footy daily leaderboard (grid #${latestId}, highest rarity):*\n${daily.join(
+      textOut += `*Immaculate Footy daily leaderboard (grid #${latestId}, highest rarity; ties = same rank):*\n${daily.join(
         '\n',
       )}\n\n`;
     }
     if (overall.length) {
       textOut +=
-        '*Immaculate Footy overall leaderboard (most grids completed):*\n' +
+        '*Immaculate Footy overall leaderboard (most grids completed; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
@@ -1066,6 +1073,8 @@ async function handleLeaderboardQuery(text, event, client) {
     await replyToUser(client, event, textOut);
     return;
   }
+
+  const statpadNote = '_Ranked by percentile only (stats like TDs/runs vary by puzzle). Ties show the same rank._';
 
   if (lower.includes('statpad') && lower.includes('nfl')) {
     const perPuzzle = (ch.statpadFootball && ch.statpadFootball.perPuzzle) || {};
@@ -1080,13 +1089,13 @@ async function handleLeaderboardQuery(text, event, client) {
 
     let textOut = '';
     if (latestId && daily.length) {
-      textOut += `*Statpad NFL daily leaderboard (game #${latestId}):*\n${daily.join(
+      textOut += `*Statpad NFL daily leaderboard (game #${latestId}):*\n${statpadNote}\n${daily.join(
         '\n',
       )}\n\n`;
     }
     if (overall.length) {
       textOut +=
-        '*Statpad NFL season leaderboard (points for daily top 3):*\n' +
+        '*Statpad NFL season leaderboard (daily top 3 by percentile get 3/2/1 pts; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
@@ -1109,13 +1118,13 @@ async function handleLeaderboardQuery(text, event, client) {
 
     let textOut = '';
     if (latestId && daily.length) {
-      textOut += `*Statpad Baseball daily leaderboard (game #${latestId}):*\n${daily.join(
+      textOut += `*Statpad Baseball daily leaderboard (game #${latestId}):*\n${statpadNote}\n${daily.join(
         '\n',
       )}\n\n`;
     }
     if (overall.length) {
       textOut +=
-        '*Statpad Baseball season leaderboard (points for daily top 3):*\n' +
+        '*Statpad Baseball season leaderboard (daily top 3 by percentile get 3/2/1 pts; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
