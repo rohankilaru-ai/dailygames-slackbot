@@ -1675,35 +1675,124 @@ function runTests() {
     else { failed++; console.error('FAIL:', name, 'got', a, 'expected', b); }
   }
 
+  // ——— parseGameResult: null/undefined/empty/non-string ———
   if (parseGameResult(null) !== null) { failed++; console.error('FAIL: parseGameResult(null)'); } else passed++;
   if (parseGameResult(undefined) !== null) { failed++; console.error('FAIL: parseGameResult(undefined)'); } else passed++;
   if (parseGameResult('') !== null) { failed++; console.error('FAIL: parseGameResult(empty)'); } else passed++;
   if (parseGameResult(123) !== null) { failed++; console.error('FAIL: parseGameResult(123)'); } else passed++;
-  const w = parseGameResult('Wordle 1,718 5/6');
-  ok(w && w.game === 'wordle' && w.puzzleId === '1718' && w.solved === true, 'parseGameResult Wordle');
-  const w2 = parseGameResult('  Wordle 1721 X/6  ');
-  ok(w2 && w2.game === 'wordle' && w2.solved === false, 'parseGameResult Wordle fail');
-  const c = parseGameResult('Connections: Sports Edition\nPuzzle #42\nTime: 1:23');
-  ok(c && c.game === 'connections' && c.puzzleId === '42', 'parseGameResult Connections');
   if (parseGameResult('nonsense') !== null) { failed++; console.error('FAIL: parseGameResult(nonsense)'); } else passed++;
 
+  // ——— parseGameResult: Wordle ———
+  const w = parseGameResult('Wordle 1,718 5/6');
+  ok(w && w.game === 'wordle' && w.puzzleId === '1718' && w.solved === true && w.attempts === 5, 'parseGameResult Wordle solved');
+  const w2 = parseGameResult('  Wordle 1721 X/6  ');
+  ok(w2 && w2.game === 'wordle' && w2.puzzleId === '1721' && w2.solved === false, 'parseGameResult Wordle fail');
+
+  // ——— parseGameResult: Connections ———
+  const c = parseGameResult('Connections: Sports Edition\nPuzzle #42\nTime: 1:23');
+  ok(c && c.game === 'connections' && c.puzzleId === '42' && c.solved === true && c.hasTimer && c.timeSeconds === 83, 'parseGameResult Connections solved');
+  const cWithHours = parseGameResult('Connections: Sports Edition\nPuzzle #1\nTime: 1:00:00');
+  ok(cWithHours && cWithHours.timeSeconds === 3600, 'parseGameResult Connections time with hours');
+  const cFail = parseGameResult('Connections: Sports Edition\nThis puzzle was a tough one! Can you solve it?\nPuzzle #99');
+  ok(cFail && cFail.game === 'connections' && cFail.puzzleId === '99' && cFail.solved === false, 'parseGameResult Connections fail with puzzle #');
+  const cNoNum = parseGameResult('Connections: Sports Edition\nThis puzzle was a tough one! Can you solve it?\n🟣🟢\nPlay: https://www.theathletic.com/connections/share');
+  ok(cNoNum && cNoNum.game === 'connections' && cNoNum.puzzleId === 'unknown' && cNoNum.solved === false, 'parseGameResult Connections fail without puzzle #');
+
+  // ——— parseGameResult: Statpad ———
+  const sb = parseGameResult('StatpadGame #10\nAverage Score: .339 BA\nPercentile: 92.5%');
+  ok(sb && sb.game === 'statpadBaseball' && sb.puzzleId === '10' && sb.percentile === 92.5 && sb.avg === 0.339, 'parseGameResult Statpad Baseball');
+  const sf = parseGameResult('StatpadGame #25\nTotal Score: 164 SV 🔥\nGuesses: 8\nPercentile: 54.4%');
+  ok(sf && sf.game === 'statpadFootball' && sf.puzzleId === '25' && sf.percentile === 54.4 && sf.totalScore === 164, 'parseGameResult Statpad Football');
+  const sfSpace = parseGameResult('StatpadGame #1\nPercentile: 50.0 %\nTotal Score: 100');
+  ok(sfSpace && sfSpace.game === 'statpadFootball' && sfSpace.percentile === 50, 'parseGameResult Statpad Percentile with space before %');
+  const sfFallback = parseGameResult('StatpadGame #7\nPercentile: 60%');
+  ok(sfFallback && sfFallback.game === 'statpadFootball' && sfFallback.puzzleId === '7' && sfFallback.totalScore === null && sfFallback.percentile === 60, 'parseGameResult Statpad fallback (no Total/Average)');
+
+  // ——— parseGameResult: Immaculate ———
+  const ib = parseGameResult('Immaculate Grid 42 5/9\nRarity: 0.001');
+  ok(ib && ib.game === 'immaculateBaseball' && ib.gridId === '42' && ib.rarity === 0.001 && ib.solved === true && ib.guesses === 5, 'parseGameResult Immaculate Baseball');
+  const ibFail = parseGameResult('Immaculate Grid 10 X/9\nRarity: 0.5');
+  ok(ibFail && ibFail.game === 'immaculateBaseball' && ibFail.solved === false && ibFail.guesses === null, 'parseGameResult Immaculate fail');
+
+  // ——— stripMentions ———
   same(stripMentions(null), '', 'stripMentions null');
   same(stripMentions(undefined), '', 'stripMentions undefined');
   same(stripMentions(123), '', 'stripMentions number');
   same(stripMentions('  <@U123> hello  '), 'hello', 'stripMentions with mention');
+  same(stripMentions('<@U0AKYKJLGFJ> leaderboard statpad'), 'leaderboard statpad', 'stripMentions real mention');
 
+  // ——— getTextFromBlocks ———
+  same(getTextFromBlocks(null), '', 'getTextFromBlocks null');
+  same(getTextFromBlocks(undefined), '', 'getTextFromBlocks undefined');
+  same(getTextFromBlocks([]), '', 'getTextFromBlocks empty');
+  const blocks1 = [{ text: { text: 'StatpadGame #25\nPercentile: 54%' } }];
+  same(getTextFromBlocks(blocks1), 'StatpadGame #25\nPercentile: 54%', 'getTextFromBlocks one block');
+
+  // ——— getLatestPuzzleId ———
   same(getLatestPuzzleId(null), null, 'getLatestPuzzleId null');
   same(getLatestPuzzleId({}), null, 'getLatestPuzzleId empty');
   same(getLatestPuzzleId({ '1': {}, '2': {}, '10': {} }), '10', 'getLatestPuzzleId numeric sort');
+  same(getLatestPuzzleId({ unknown: {} }), null, 'getLatestPuzzleId only unknown returns null');
+  same(getLatestPuzzleId({ unknown: {}, '42': {} }), '42', 'getLatestPuzzleId mixed unknown and numeric');
 
+  // ——— assignRanks ———
+  const tied = [ { id: 'a', v: 10 }, { id: 'b', v: 10 }, { id: 'c', v: 5 } ];
+  const ranked = assignRanks(tied, (e) => e.v);
+  ok(ranked.length === 3 && ranked[0].rank === 1 && ranked[1].rank === 1 && ranked[2].rank === 3, 'assignRanks ties get same rank');
+  ok(assignRanks([], (e) => e).length === 0, 'assignRanks empty');
+
+  // ——— emptyChannelData ———
   const emptyCh = emptyChannelData();
   ok(emptyCh.wordle && emptyCh.wordle.perPuzzle && emptyCh.wordle.perUser, 'emptyChannelData wordle');
+  ok(emptyCh.connections && emptyCh.connections.perPuzzle && emptyCh.connections.perUser, 'emptyChannelData connections');
+  ok(emptyCh.statpadBaseball && emptyCh.statpadBaseball.perPuzzle && emptyCh.statpadBaseball.perUser, 'emptyChannelData statpadBaseball');
+  ok(emptyCh.statpadFootball && emptyCh.statpadFootball.perPuzzle && emptyCh.statpadFootball.perUser, 'emptyChannelData statpadFootball');
+  ok(emptyCh.immaculateBaseball && emptyCh.immaculateBaseball.perGrid && emptyCh.immaculateBaseball.perUser, 'emptyChannelData immaculateBaseball');
+  ok(emptyCh.immaculateBasketball && emptyCh.immaculateBasketball.perGrid && emptyCh.immaculateBasketball.perUser, 'emptyChannelData immaculateBasketball');
+  ok(emptyCh.immaculateFootball && emptyCh.immaculateFootball.perGrid && emptyCh.immaculateFootball.perUser, 'emptyChannelData immaculateFootball');
+  ok(emptyCh.immaculateFooty && emptyCh.immaculateFooty.perGrid && emptyCh.immaculateFooty.perUser, 'emptyChannelData immaculateFooty');
+
+  // ——— buildWordleOverallLeaderboard ———
   ok(Array.isArray(buildWordleOverallLeaderboard(null)), 'buildWordle overall null');
   ok(Array.isArray(buildWordleOverallLeaderboard({})), 'buildWordle overall empty');
   ok(buildWordleOverallLeaderboard({ perUser: { U1: { solvedCount: 5 } } }).length === 1, 'buildWordle one entry');
+  same(buildWordleOverallLeaderboard({ perUser: { U1: { solvedCount: 3 }, U2: { solvedCount: 3 } } })[0].slice(0, 3), '1. ', 'buildWordle tie rank 1');
 
+  // ——— buildConnectionsDailyLeaderboard / Overall ———
+  ok(Array.isArray(buildConnectionsDailyLeaderboard(null, '1')), 'buildConnections daily null');
+  ok(Array.isArray(buildConnectionsOverallSolvedLeaderboard(null)), 'buildConnections overall null');
+  const connData = { perPuzzle: { 1: { submissions: { U1: { solved: true, timeSeconds: 90 } } } }, perUser: { U1: { solvedCount: 1 } } };
+  ok(buildConnectionsDailyLeaderboard(connData, '1').length === 1, 'buildConnections daily one entry');
+
+  // ——— buildStatpadDailyLeaderboard / computeStatpadPoints / buildStatpadOverallPointsLeaderboard ———
+  ok(Array.isArray(buildStatpadDailyLeaderboard(null, '1', 'baseball')), 'buildStatpadDaily null');
+  const statpadPuzzle = { 1: { submissions: { U1: { percentile: 80 }, U2: { percentile: 90 } } } };
+  const pts = computeStatpadPoints(statpadPuzzle, 'baseball');
+  ok(pts && pts.U2 === 3 && pts.U1 === 2, 'computeStatpadPoints top 2 get 3 and 2 pts');
+  ok(buildStatpadOverallPointsLeaderboard(statpadPuzzle, 'baseball').length === 2, 'buildStatpadOverallPoints two entries');
+
+  // ——— buildImmaculateDailyLeaderboard / buildImmaculateOverallLeaderboard ———
+  ok(Array.isArray(buildImmaculateDailyLeaderboard(null, '1')), 'buildImmaculate daily null');
   ok(Array.isArray(buildImmaculateOverallLeaderboard(null)), 'buildImmaculate overall null');
   ok(Array.isArray(buildImmaculateOverallLeaderboard({})), 'buildImmaculate overall empty');
+  const immPerUser = { U1: { solvedCount: 2 } };
+  ok(buildImmaculateOverallLeaderboard(immPerUser).length === 1, 'buildImmaculate overall one entry');
+
+  // ——— getChannelData (structure only; uses global data) ———
+  ok(typeof getChannelData('__test_nonexistent__') === 'object', 'getChannelData returns object for any id');
+  const ch = getChannelData('__test_nonexistent__');
+  ok(ch && ch.wordle && ch.statpadFootball && ch.statpadFootball.perUser && ch.statpadFootball.perPuzzle, 'getChannelData has full structure including statpad perUser/perPuzzle');
+  ok(getChannelData(null) === null && getChannelData('') === null, 'getChannelData null/empty returns null');
+
+  // ——— assignRanks tie-break display (Wordle two-way tie) ———
+  const twoWay = [ { id: 'a', v: 5 }, { id: 'b', v: 5 } ];
+  const twoRanked = assignRanks(twoWay, (e) => e.v);
+  ok(twoRanked[0].rank === 1 && twoRanked[1].rank === 1, 'assignRanks two-way tie both rank 1');
+
+  // ——— buildStatpadDailyLeaderboard sorts by percentile desc ———
+  const statpadSubs = { U1: { percentile: 50 }, U2: { percentile: 90 }, U3: { percentile: 90 } };
+  const dailyLines = buildStatpadDailyLeaderboard({ 1: { submissions: statpadSubs } }, '1', 'football');
+  ok(dailyLines.length === 3 && dailyLines[0].includes('90%') && dailyLines[2].includes('50%'), 'buildStatpadDailyLeaderboard sorted by percentile');
 
   console.log(`Tests: ${passed} passed, ${failed} failed`);
   if (failed > 0) throw new Error(`${failed} tests failed`);
