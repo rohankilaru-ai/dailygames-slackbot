@@ -31,8 +31,8 @@ function emptyChannelData() {
   return {
     wordle: { perPuzzle: {}, perUser: {} },
     connections: { perPuzzle: {}, perUser: {} },
-    statpadBaseball: { perPuzzle: {} },
-    statpadFootball: { perPuzzle: {} },
+    statpadBaseball: { perPuzzle: {}, perUser: {} },
+    statpadFootball: { perPuzzle: {}, perUser: {} },
     immaculateBaseball: { perGrid: {}, perUser: {} },
     immaculateBasketball: { perGrid: {}, perUser: {} },
     immaculateFootball: { perGrid: {}, perUser: {} },
@@ -379,6 +379,8 @@ function recordWordleResult(channelId, userId, info) {
   const ch = getChannelData(channelId);
   if (!ch) return { error: 'NO_CHANNEL' };
   if (!ch.wordle) ch.wordle = { perPuzzle: {}, perUser: {} };
+  if (!ch.wordle.perUser) ch.wordle.perUser = {};
+  if (!ch.wordle.perPuzzle) ch.wordle.perPuzzle = {};
   const today = getTodayPT();
   const perUser = ch.wordle.perUser[userId] || { solvedCount: 0 };
   if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
@@ -405,6 +407,8 @@ function recordConnectionsResult(channelId, userId, info) {
   const ch = getChannelData(channelId);
   if (!ch) return { error: 'NO_CHANNEL' };
   if (!ch.connections) ch.connections = { perPuzzle: {}, perUser: {} };
+  if (!ch.connections.perUser) ch.connections.perUser = {};
+  if (!ch.connections.perPuzzle) ch.connections.perPuzzle = {};
   const today = getTodayPT();
   const perUser = ch.connections.perUser[userId] || { solvedCount: 0 };
   if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
@@ -435,6 +439,8 @@ function recordStatpadBaseballResult(channelId, userId, info) {
   const ch = getChannelData(channelId);
   if (!ch) return { error: 'NO_CHANNEL' };
   if (!ch.statpadBaseball) ch.statpadBaseball = { perPuzzle: {}, perUser: {} };
+  if (!ch.statpadBaseball.perUser) ch.statpadBaseball.perUser = {};
+  if (!ch.statpadBaseball.perPuzzle) ch.statpadBaseball.perPuzzle = {};
   const today = getTodayPT();
   const perUser = ch.statpadBaseball.perUser[userId] || {};
   if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
@@ -460,6 +466,8 @@ function recordStatpadFootballResult(channelId, userId, info) {
   const ch = getChannelData(channelId);
   if (!ch) return { error: 'NO_CHANNEL' };
   if (!ch.statpadFootball) ch.statpadFootball = { perPuzzle: {}, perUser: {} };
+  if (!ch.statpadFootball.perUser) ch.statpadFootball.perUser = {};
+  if (!ch.statpadFootball.perPuzzle) ch.statpadFootball.perPuzzle = {};
   const today = getTodayPT();
   const perUser = ch.statpadFootball.perUser[userId] || {};
   if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
@@ -485,6 +493,8 @@ function recordImmaculateBaseballResult(channelId, userId, info) {
   const ch = getChannelData(channelId);
   if (!ch) return { error: 'NO_CHANNEL' };
   if (!ch.immaculateBaseball) ch.immaculateBaseball = { perGrid: {}, perUser: {} };
+  if (!ch.immaculateBaseball.perUser) ch.immaculateBaseball.perUser = {};
+  if (!ch.immaculateBaseball.perGrid) ch.immaculateBaseball.perGrid = {};
   const today = getTodayPT();
   const perUser = ch.immaculateBaseball.perUser[userId] || { solvedCount: 0 };
   if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
@@ -511,6 +521,8 @@ function recordImmaculateBasketballResult(channelId, userId, info) {
   const ch = getChannelData(channelId);
   if (!ch) return { error: 'NO_CHANNEL' };
   if (!ch.immaculateBasketball) ch.immaculateBasketball = { perGrid: {}, perUser: {} };
+  if (!ch.immaculateBasketball.perUser) ch.immaculateBasketball.perUser = {};
+  if (!ch.immaculateBasketball.perGrid) ch.immaculateBasketball.perGrid = {};
   const today = getTodayPT();
   const perUser = ch.immaculateBasketball.perUser[userId] || { solvedCount: 0 };
   if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
@@ -537,6 +549,8 @@ function recordImmaculateFootballResult(channelId, userId, info) {
   const ch = getChannelData(channelId);
   if (!ch) return { error: 'NO_CHANNEL' };
   if (!ch.immaculateFootball) ch.immaculateFootball = { perGrid: {}, perUser: {} };
+  if (!ch.immaculateFootball.perUser) ch.immaculateFootball.perUser = {};
+  if (!ch.immaculateFootball.perGrid) ch.immaculateFootball.perGrid = {};
   const today = getTodayPT();
   const perUser = ch.immaculateFootball.perUser[userId] || { solvedCount: 0 };
   if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
@@ -563,6 +577,8 @@ function recordImmaculateFootyResult(channelId, userId, info) {
   const ch = getChannelData(channelId);
   if (!ch) return { error: 'NO_CHANNEL' };
   if (!ch.immaculateFooty) ch.immaculateFooty = { perGrid: {}, perUser: {} };
+  if (!ch.immaculateFooty.perUser) ch.immaculateFooty.perUser = {};
+  if (!ch.immaculateFooty.perGrid) ch.immaculateFooty.perGrid = {};
   const today = getTodayPT();
   const perUser = ch.immaculateFooty.perUser[userId] || { solvedCount: 0 };
   if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
