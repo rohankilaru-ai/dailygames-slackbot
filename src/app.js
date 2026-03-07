@@ -128,6 +128,24 @@ function stripMentions(text) {
   return text.replace(/<@[^>]+>/g, '').trim();
 }
 
+/** Get plain text from Slack event.blocks as fallback when event.text is truncated (e.g. link unfurl). */
+function getTextFromBlocks(blocks) {
+  if (!blocks || !Array.isArray(blocks)) return '';
+  const parts = [];
+  for (const block of blocks) {
+    if (!block || typeof block !== 'object') continue;
+    if (block.text && typeof block.text === 'object' && block.text.text) {
+      parts.push(block.text.text);
+    }
+    if (block.elements && Array.isArray(block.elements)) {
+      for (const el of block.elements) {
+        if (el && el.text && typeof el.text === 'object' && el.text.text) parts.push(el.text.text);
+      }
+    }
+  }
+  return parts.join('\n');
+}
+
 async function sendEphemeral(client, event, text) {
   if (!event || !event.channel || !event.user) return;
   const msg = (text && String(text).trim()) ? String(text).trim() : ' ';
@@ -229,11 +247,16 @@ function parseGameResult(text) {
   // Sports Connections
   if (/Connections:\s*Sports Edition/i.test(text)) {
     const fail = /tough one! can you solve it\?/i.test(text);
+    let puzzleId = null;
     const puzzleMatch = text.match(/puzzle\s*#\s*(\d+)/i);
-    if (!puzzleMatch) {
+    if (puzzleMatch) {
+      puzzleId = puzzleMatch[1];
+    } else if (fail) {
+      // Failed shares often don't include a puzzle number; use sentinel so we can still record the attempt
+      puzzleId = 'unknown';
+    } else {
       return null;
     }
-    const puzzleId = puzzleMatch[1];
     const timeMatch = text.match(/Time:\s*(\d+):(\d{2})(?::(\d{2}))?/i);
     let timeSeconds = null;
     let hasTimer = false;
@@ -266,7 +289,7 @@ function parseGameResult(text) {
   if (/StatpadGame\s*#\s*\d+/i.test(text)) {
     const puzzleMatch = text.match(/StatpadGame\s*#\s*(\d+)/i);
     const puzzleId = puzzleMatch ? puzzleMatch[1] : null;
-    const percentileMatch = text.match(/Percentile:\s*([\d.]+)%/i);
+    const percentileMatch = text.match(/Percentile:\s*([\d.]+)\s*%?/i);
     const percentile = percentileMatch ? parseFloat(percentileMatch[1]) : null;
 
     if (/Average Score:/i.test(text)) {
@@ -287,6 +310,16 @@ function parseGameResult(text) {
         game: 'statpadFootball',
         puzzleId,
         totalScore,
+        percentile,
+      };
+    }
+
+    // Fallback: StatpadGame #N and Percentile but no Average/Total line (e.g. link-only or truncated)
+    if (puzzleId != null) {
+      return {
+        game: 'statpadFootball',
+        puzzleId,
+        totalScore: null,
         percentile,
       };
     }
@@ -582,7 +615,9 @@ function getLatestPuzzleId(perPuzzle) {
     const n = parseInt(x, 10);
     return Number.isFinite(n) ? n : 0;
   };
-  return ids.sort((a, b) => num(b) - num(a))[0];
+  const numericIds = ids.filter((id) => Number.isFinite(parseInt(id, 10)));
+  if (!numericIds.length) return null;
+  return numericIds.sort((a, b) => num(b) - num(a))[0];
 }
 
 function buildConnectionsDailyLeaderboard(connectionsData, puzzleId, limit = 10) {
@@ -682,11 +717,7 @@ function buildStatpadDailyLeaderboard(perPuzzle, puzzleId, type, limit = 10) {
   const sliced = submissions.slice(0, Math.max(0, limit));
   return assignRanks(sliced, (e) => e.percentile ?? 0).map(({ rank, entry }) => {
     const pct = entry.percentile ?? 'n/a';
-    const extra =
-      type === 'baseball'
-        ? (entry.avg != null ? `, BA ${entry.avg}` : '')
-        : (entry.totalScore != null ? `, ${entry.totalScore} pts` : '');
-    return `${rank}. <@${entry.userId}> — ${pct}%${extra}`;
+    return `${rank}. <@${entry.userId}> — ${pct}%`;
   });
 }
 
@@ -1168,7 +1199,11 @@ const HELP_RESPONSE = [
 app.event('app_mention', async ({ event, say, client }) => {
   try {
   console.log('[app_mention] received', event.channel, event.user, (event.text || '').slice(0, 50));
-  const rawText = event?.text ?? '';
+  let rawText = event?.text ?? '';
+  if ((!rawText || rawText.length < 50) && event?.blocks?.length) {
+    const fromBlocks = getTextFromBlocks(event.blocks);
+    if (fromBlocks && fromBlocks.length > rawText.length) rawText = fromBlocks;
+  }
   const cleaned = stripMentions(rawText);
   const trimmedLower = cleaned.trim().toLowerCase();
 
@@ -1329,6 +1364,7 @@ app.event('app_mention', async ({ event, say, client }) => {
       );
       return;
     }
+    const puzzleLabel = parsed.puzzleId === 'unknown' ? '' : ` puzzle #${parsed.puzzleId}`;
     if (result.solved) {
       if (result.hasTimer && parsed.timeSeconds != null) {
         const mins = Math.floor(parsed.timeSeconds / 60);
@@ -1337,20 +1373,22 @@ app.event('app_mention', async ({ event, say, client }) => {
         await replyToUser(
           client,
           event,
-          `Recorded your Sports Connections puzzle #${parsed.puzzleId} result with time ${timeStr}. I only count your first @mention per puzzle.`,
+          `Recorded your Sports Connections${puzzleLabel} result with time ${timeStr}. I only count your first @mention per puzzle.`,
         );
       } else {
         await replyToUser(
           client,
           event,
-          `Recorded your Sports Connections puzzle #${parsed.puzzleId} result. I only count your first @mention per puzzle.`,
+          `Recorded your Sports Connections${puzzleLabel} result. I only count your first @mention per puzzle.`,
         );
       }
     } else {
       await replyToUser(
         client,
         event,
-        `Recorded your Sports Connections puzzle #${parsed.puzzleId} attempt (not solved).`,
+        parsed.puzzleId === 'unknown'
+          ? 'Recorded your Sports Connections attempt (not solved).'
+          : `Recorded your Sports Connections puzzle #${parsed.puzzleId} attempt (not solved).`,
       );
     }
     return;
@@ -1385,7 +1423,7 @@ app.event('app_mention', async ({ event, say, client }) => {
     await replyToUser(
       client,
       event,
-      `Recorded your Statpad Baseball game #${parsed.puzzleId} result (BA ${parsed.avg ?? 'n/a'}, percentile ${parsed.percentile ?? 'n/a'}%).`,
+      `Recorded your Statpad Baseball game #${parsed.puzzleId} result (percentile ${parsed.percentile ?? 'n/a'}%).`,
     );
     return;
   }
@@ -1419,7 +1457,7 @@ app.event('app_mention', async ({ event, say, client }) => {
     await replyToUser(
       client,
       event,
-      `Recorded your Statpad NFL game #${parsed.puzzleId} result (total score ${parsed.totalScore ?? 'n/a'}, percentile ${parsed.percentile ?? 'n/a'}%).`,
+      `Recorded your Statpad NFL game #${parsed.puzzleId} result (percentile ${parsed.percentile ?? 'n/a'}%).`,
     );
     return;
   }
@@ -1559,7 +1597,7 @@ app.event('app_mention', async ({ event, say, client }) => {
     'I support Wordle, Sports Connections, and Statpad (baseball + NFL). Share a result with an @mention, or say `leaderboard wordle`, `leaderboard sports connections`, `leaderboard statpad`, or `leaderboard statpad nfl`.',
   );
   } catch (err) {
-    console.error('app_mention handler error:', err?.message || err);
+    console.error('app_mention handler error:', err?.message || err, err?.stack);
     try {
       if (client && event) await replyToUser(client, event, "Something went wrong. Try again or say `@SAGBDailyPuzzles help`.");
     } catch (_) {}

@@ -15,6 +15,32 @@ You need:
 
 2. **Your bot code on GitHub.** If it’s only on your computer, push it first (see below).
 
+3. **A filled-out `.env`** (copy from `.env.example` with your real Slack tokens).
+
+---
+
+## Quick setup: push to Railway from your machine
+
+If your code is already on GitHub and your `.env` is filled in, do this:
+
+1. **Create the Railway project (one-time)**  
+   Go to [railway.app](https://railway.app) → **Login** with GitHub → **New Project** → **Deploy from GitHub repo** → select **dailygames-slackbot** (or your repo name). Railway will create a service and start a deploy.
+
+2. **In your terminal** (from the project folder), log in and link, then push your env:
+   ```bash
+   cd "/Users/rohankilaru/dailygames slackbot"
+   npx railway login
+   npx railway link
+   ./scripts/railway-push-env.sh
+   ```
+   - `railway login` opens your browser to sign in.  
+   - `railway link` asks you to choose the **project** and **service** (pick the one you just created).  
+   - The script pushes every variable from `.env` to Railway and triggers a redeploy.
+
+3. In Railway dashboard: **Settings** → **Deploy** → **Serverless** → turn **off** so the bot runs 24/7.
+
+4. In Slack, invite the bot to a channel and run `@YourBotName help`.
+
 ---
 
 ## Step 1: Put the project on GitHub (if you haven’t yet)
@@ -78,7 +104,7 @@ You need:
    SLACK_APP_TOKEN=xapp-your-actual-app-token
    ```
 
-4. **Daily posts on Railway:** The list of “channels I was invited to” does *not* persist across deploys (the app’s data file is reset). So for “post today” and the 3 AM daily run to work, add:
+4. **Daily posts on Railway:** Without a persistent volume (see below), the app’s data file is reset on each redeploy. So for “post today” and the 3 AM daily run to work, add:
    - **Variable:** `DAILY_GAMES_CHANNEL_ID`
    - **Value:** One channel ID, or several comma‑separated (e.g. `C01234ABCD` or `C111,C222,C333`). In Slack: right‑click the channel → **View channel details** → copy the **Channel ID**.
 
@@ -111,6 +137,23 @@ You need:
    ```
 
 4. If you see errors about tokens or “invalid_auth”, double-check the three variables (no extra spaces, full token values).
+
+---
+
+## Persist the leaderboard across redeploys (Volume)
+
+By default, the container filesystem is wiped on every redeploy, so **leaderboard data is lost**. To keep it:
+
+1. In your Railway project, **add a Volume**: use the **Command Palette** (`⌘K` / `Ctrl+K`) or **right‑click the project canvas** → **Add Volume** (or similar).
+2. When asked which service to attach it to, select your **dailygames** service.
+3. Set the volume **mount path** to:
+   ```text
+   /app/data
+   ```
+   The app writes `leaderboard.json` to the `data/` folder; in the container that is `/app/data`. Mounting a volume there keeps that file across redeploys.
+4. Save. Redeploy the service once so the volume is mounted. After that, leaderboard data (and daily channel list) will persist when you redeploy.
+
+**Note:** The first deploy after adding the volume starts with an empty `data/` folder, so you’ll have a fresh leaderboard from that point on. Future redeploys keep the same file.
 
 ---
 
@@ -159,6 +202,7 @@ No need to open a port or set a “web” command — the bot uses Socket Mode a
 | “Invalid token” or “not_authed” in logs | Re-copy each token from the Slack app (OAuth & Permissions for bot token, Basic Information for signing secret, Socket Mode for app token). No quotes in Variables. |
 | Bot doesn’t respond in Slack | Confirm the bot is **invited to the channel** (`/invite @BotName`). Check Railway logs for errors. |
 | Bot stops when I close the tab / after a while | Closing the browser tab doesn’t stop the app. If the bot goes offline, **disable Serverless**: Service → Settings → Deploy → Serverless → turn off “Enable Serverless”. |
+| Leaderboard resets after redeploy | Add a **Volume** mounted at `/app/data` so `leaderboard.json` persists. See **Persist the leaderboard across redeploys (Volume)** above. |
 | Redeploy to pick up code changes | Push to the same branch (e.g. `main`); Railway will redeploy. Or trigger a manual redeploy from the Deployments tab. |
 
 ---

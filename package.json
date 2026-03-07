@@ -8,12 +8,20 @@
     "dev": "node --watch src/app.js",
     "test": "RUN_TESTS=1 node src/app.js"
   },
-  "keywords": ["slack", "bot", "daily", "games"],
+  "keywords": [
+    "slack",
+    "bot",
+    "daily",
+    "games"
+  ],
   "license": "MIT",
   "dependencies": {
     "@slack/bolt": "^3.17.0",
     "dotenv": "^16.3.1",
     "luxon": "^3.5.0",
     "node-cron": "^3.0.3"
+  },
+  "devDependencies": {
+    "@railway/cli": "^4.31.0"
   }
 }

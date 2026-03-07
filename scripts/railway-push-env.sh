@@ -14,10 +14,9 @@ if [[ ! -f "$ENV_FILE" ]]; then
   exit 1
 fi
 
+RAILWAY_CMD="railway"
 if ! command -v railway &>/dev/null; then
-  echo "Railway CLI not found. Install: npm i -g @railway/cli"
-  echo "Then run 'railway link' in the project to link this repo to your Railway service."
-  exit 1
+  RAILWAY_CMD="npx railway"
 fi
 
 cd "$ROOT_DIR"
@@ -28,7 +27,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   line="${line%"${line##*[![:space:]]}"}"
   [[ -z "$line" ]] && continue
   if [[ "$line" == *=* ]]; then
-    railway variable set "$line"
+    $RAILWAY_CMD variable set "$line"
     ((count++)) || true
   fi
 done < "$ENV_FILE"
