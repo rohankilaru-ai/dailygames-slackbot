@@ -24,8 +24,12 @@ function getDailyChannelIdsFromEnv() {
 }
 const DAILY_GAMES_CHANNEL_IDS = getDailyChannelIdsFromEnv();
 
-/** Puzzle numbers from time (Pacific): d = today - startDay, then today's id = id_0 + d. Values below are from user for start day 2026-03-07; redeploy recalculates automatically. */
-const PUZZLE_START_DAY = '2026-03-07';
+/** Puzzle numbers from time (Pacific): d = today - startDay, then today's id = id_0 + d. Set PUZZLE_START_DAY in Railway (e.g. YYYY-MM-DD) to re-anchor without code change; if unset, uses default below. Each new day d updates so puzzle numbers update automatically. */
+function getPuzzleStartDay() {
+  const raw = process.env.PUZZLE_START_DAY;
+  if (raw != null && String(raw).trim()) return String(raw).trim();
+  return '2026-03-07';
+}
 
 const WORDLE_PUZZLE_0 = 1722;
 const CONNECTIONS_PUZZLE_0 = 530;
@@ -38,7 +42,8 @@ const IMMACULATE_FOOTBALL_GRID_0 = 962;
 
 function getDaysSinceStart() {
   try {
-    const start = DateTime.fromISO(PUZZLE_START_DAY, { zone: 'America/Los_Angeles' }).startOf('day');
+    const startDay = getPuzzleStartDay();
+    const start = DateTime.fromISO(startDay, { zone: 'America/Los_Angeles' }).startOf('day');
     const today = DateTime.now().setZone('America/Los_Angeles').startOf('day');
     return Math.floor(today.diff(start, 'days').days);
   } catch (_) {
@@ -874,13 +879,22 @@ function buildStatpadDailyLeaderboard(perPuzzle, puzzleId, type, limit = 10) {
   });
 }
 
-function buildStatpadOverallPointsLeaderboard(perPuzzle, type, limit = 10) {
-  const points = computeStatpadPoints(perPuzzle, type) || {};
-  const entries = Object.entries(points);
+/** Statpad overall: most puzzles completed (same value consistency as Immaculate overall). */
+function buildStatpadOverallCompletionsLeaderboard(perPuzzle, type, limit = 10) {
+  const puzzles = perPuzzle || {};
+  const userCounts = {};
+  Object.keys(puzzles).forEach((puzzleId) => {
+    const puzzle = puzzles[puzzleId];
+    if (!puzzle || typeof puzzle.submissions !== 'object') return;
+    Object.keys(puzzle.submissions || {}).forEach((userId) => {
+      userCounts[userId] = (userCounts[userId] || 0) + 1;
+    });
+  });
+  const entries = Object.entries(userCounts);
   entries.sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0));
   const sliced = entries.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e[1] ?? 0).map(({ rank, entry: [userId, pts] }) => {
-    return `${rank}. <@${userId}> — ${pts ?? 0} pts`;
+  return assignRanks(sliced, (e) => e[1] ?? 0).map(({ rank, entry: [userId, count] }) => {
+    return `${rank}. <@${userId}> — ${count ?? 0} completed`;
   });
 }
 
@@ -890,17 +904,18 @@ function buildImmaculateDailyLeaderboard(perGrid, gridId, limit = 10) {
   const submissions = Object.entries(grid.submissions || {}).map(
     ([userId, stats]) => ({ userId, ...stats }),
   );
+  // Lower rarity = better; tiebreak by fewer guesses
   submissions.sort((a, b) => {
-    const ra = a.rarity ?? 0;
-    const rb = b.rarity ?? 0;
-    if (rb !== ra) return rb - ra;
+    const ra = a.rarity ?? 999;
+    const rb = b.rarity ?? 999;
+    if (ra !== rb) return ra - rb;
     const ga = a.guesses ?? 99;
     const gb = b.guesses ?? 99;
     return ga - gb;
   });
 
   const sliced = submissions.slice(0, Math.max(0, limit));
-  const getValue = (e) => `${e.rarity ?? 0}|${e.guesses ?? 99}`;
+  const getValue = (e) => `${e.rarity ?? 999}|${e.guesses ?? 99}`;
   return assignRanks(sliced, getValue).map(({ rank, entry }) => {
     return `${rank}. <@${entry.userId}> — rarity ${entry.rarity ?? 'n/a'}, guesses ${entry.guesses ?? 'n/a'}`;
   });
@@ -1149,7 +1164,7 @@ async function handleLeaderboardQuery(text, event, client) {
 
     let textOut = '';
     if (latestId && daily.length) {
-      textOut += `*Immaculate Baseball daily leaderboard (grid #${latestId}, highest rarity; ties = same rank):*\n${daily.join(
+      textOut += `*Immaculate Baseball daily leaderboard (grid #${latestId}, lowest rarity = best; ties = same rank):*\n${daily.join(
         '\n',
       )}\n\n`;
     }
@@ -1180,7 +1195,7 @@ async function handleLeaderboardQuery(text, event, client) {
 
     let textOut = '';
     if (latestId && daily.length) {
-      textOut += `*Immaculate Men’s Basketball daily leaderboard (grid #${latestId}, highest rarity; ties = same rank):*\n${daily.join(
+      textOut += `*Immaculate Men’s Basketball daily leaderboard (grid #${latestId}, lowest rarity = best; ties = same rank):*\n${daily.join(
         '\n',
       )}\n\n`;
     }
@@ -1211,7 +1226,7 @@ async function handleLeaderboardQuery(text, event, client) {
 
     let textOut = '';
     if (latestId && daily.length) {
-      textOut += `*Immaculate Football daily leaderboard (grid #${latestId}, highest rarity; ties = same rank):*\n${daily.join(
+      textOut += `*Immaculate Football daily leaderboard (grid #${latestId}, lowest rarity = best; ties = same rank):*\n${daily.join(
         '\n',
       )}\n\n`;
     }
@@ -1242,7 +1257,7 @@ async function handleLeaderboardQuery(text, event, client) {
 
     let textOut = '';
     if (latestId && daily.length) {
-      textOut += `*Immaculate Footy daily leaderboard (grid #${latestId}, highest rarity; ties = same rank):*\n${daily.join(
+      textOut += `*Immaculate Footy daily leaderboard (grid #${latestId}, lowest rarity = best; ties = same rank):*\n${daily.join(
         '\n',
       )}\n\n`;
     }
@@ -1266,7 +1281,7 @@ async function handleLeaderboardQuery(text, event, client) {
     const daily = latestId
       ? buildStatpadDailyLeaderboard(perPuzzle, latestId, 'football')
       : [];
-    const overall = buildStatpadOverallPointsLeaderboard(
+    const overall = buildStatpadOverallCompletionsLeaderboard(
       perPuzzle,
       'football',
     );
@@ -1279,7 +1294,7 @@ async function handleLeaderboardQuery(text, event, client) {
     }
     if (overall.length) {
       textOut +=
-        '*Statpad NFL season leaderboard (daily top 3 by percentile get 3/2/1 pts; ties = same rank):*\n' +
+        '*Statpad NFL overall (most games completed; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
@@ -1295,7 +1310,7 @@ async function handleLeaderboardQuery(text, event, client) {
     const daily = latestId
       ? buildStatpadDailyLeaderboard(perPuzzle, latestId, 'baseball')
       : [];
-    const overall = buildStatpadOverallPointsLeaderboard(
+    const overall = buildStatpadOverallCompletionsLeaderboard(
       perPuzzle,
       'baseball',
     );
@@ -1308,7 +1323,7 @@ async function handleLeaderboardQuery(text, event, client) {
     }
     if (overall.length) {
       textOut +=
-        '*Statpad Baseball season leaderboard (daily top 3 by percentile get 3/2/1 pts; ties = same rank):*\n' +
+        '*Statpad Baseball overall (most games completed; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
@@ -1922,7 +1937,7 @@ function runTests() {
   const statpadPuzzle = { 1: { submissions: { U1: { percentile: 80 }, U2: { percentile: 90 } } } };
   const pts = computeStatpadPoints(statpadPuzzle, 'baseball');
   ok(pts && pts.U2 === 3 && pts.U1 === 2, 'computeStatpadPoints top 2 get 3 and 2 pts');
-  ok(buildStatpadOverallPointsLeaderboard(statpadPuzzle, 'baseball').length === 2, 'buildStatpadOverallPoints two entries');
+  ok(buildStatpadOverallCompletionsLeaderboard(statpadPuzzle, 'baseball').length === 2, 'buildStatpadOverallCompletions two entries');
 
   // ——— buildImmaculateDailyLeaderboard / buildImmaculateOverallLeaderboard ———
   ok(Array.isArray(buildImmaculateDailyLeaderboard(null, '1')), 'buildImmaculate daily null');
