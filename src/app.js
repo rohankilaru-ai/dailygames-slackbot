@@ -23,6 +23,99 @@ function getDailyChannelIdsFromEnv() {
   }
 }
 const DAILY_GAMES_CHANNEL_IDS = getDailyChannelIdsFromEnv();
+
+/** Puzzle numbers from time (Pacific): d = today - startDay, then today's id = id_0 + d. Values below are from user for start day 2026-03-07; redeploy recalculates automatically. */
+const PUZZLE_START_DAY = '2026-03-07';
+
+const WORDLE_PUZZLE_0 = 1722;
+const CONNECTIONS_PUZZLE_0 = 530;
+const STATPAD_BASEBALL_GAME_0 = 25;
+const STATPAD_NFL_GAME_0 = 8;
+const IMMACULATE_FOOTY_GRID_0 = 934;
+const IMMACULATE_BASEBALL_GRID_0 = 1070;
+const IMMACULATE_BASKETBALL_GRID_0 = 957;
+const IMMACULATE_FOOTBALL_GRID_0 = 962;
+
+function getDaysSinceStart() {
+  try {
+    const start = DateTime.fromISO(PUZZLE_START_DAY, { zone: 'America/Los_Angeles' }).startOf('day');
+    const today = DateTime.now().setZone('America/Los_Angeles').startOf('day');
+    return Math.floor(today.diff(start, 'days').days);
+  } catch (_) {
+    return 0;
+  }
+}
+
+function getWordlePuzzleIdToday() {
+  return String(WORDLE_PUZZLE_0 + getDaysSinceStart());
+}
+
+function getConnectionsPuzzleIdToday() {
+  return String(CONNECTIONS_PUZZLE_0 + getDaysSinceStart());
+}
+
+function getStatpadGameIdsToday() {
+  const d = getDaysSinceStart();
+  return {
+    baseball: String(STATPAD_BASEBALL_GAME_0 + d),
+    football: String(STATPAD_NFL_GAME_0 + d),
+  };
+}
+
+function getImmaculateGridIdsToday() {
+  const d = getDaysSinceStart();
+  return {
+    baseball: String(IMMACULATE_BASEBALL_GRID_0 + d),
+    basketball: String(IMMACULATE_BASKETBALL_GRID_0 + d),
+    football: String(IMMACULATE_FOOTBALL_GRID_0 + d),
+    footy: String(IMMACULATE_FOOTY_GRID_0 + d),
+  };
+}
+
+/** Safety: return { allowed: false, message } if parsed puzzle/grid is not today's (prevents past puzzles passed as today). */
+function ensurePuzzleIsFromToday(parsed) {
+  const todayWordle = getWordlePuzzleIdToday();
+  const todayConn = getConnectionsPuzzleIdToday();
+  const todayStatpad = getStatpadGameIdsToday();
+  const todayImm = getImmaculateGridIdsToday();
+
+  if (parsed.game === 'wordle') {
+    if (parsed.puzzleId !== todayWordle) {
+      return { allowed: false, message: `That doesn't look like today's Wordle. Today's is #${todayWordle} (Pacific).` };
+    }
+  } else if (parsed.game === 'connections') {
+    if (parsed.puzzleId === 'unknown') return { allowed: true };
+    if (parsed.puzzleId !== todayConn) {
+      return { allowed: false, message: `That doesn't look like today's Sports Connections. Today's is puzzle #${todayConn} (Pacific).` };
+    }
+  } else if (parsed.game === 'statpadBaseball') {
+    if (parsed.puzzleId !== todayStatpad.baseball) {
+      return { allowed: false, message: `That doesn't look like today's Statpad Baseball. Today's is game #${todayStatpad.baseball} (Pacific).` };
+    }
+  } else if (parsed.game === 'statpadFootball') {
+    if (parsed.puzzleId !== todayStatpad.football) {
+      return { allowed: false, message: `That doesn't look like today's Statpad NFL. Today's is game #${todayStatpad.football} (Pacific).` };
+    }
+  } else if (parsed.game === 'immaculateBaseball') {
+    if (parsed.gridId !== todayImm.baseball) {
+      return { allowed: false, message: `That doesn't look like today's Immaculate Baseball. Today's is grid #${todayImm.baseball} (Pacific).` };
+    }
+  } else if (parsed.game === 'immaculateBasketball') {
+    if (parsed.gridId !== todayImm.basketball) {
+      return { allowed: false, message: `That doesn't look like today's Immaculate Men's Basketball. Today's is grid #${todayImm.basketball} (Pacific).` };
+    }
+  } else if (parsed.game === 'immaculateFootball') {
+    if (parsed.gridId !== todayImm.football) {
+      return { allowed: false, message: `That doesn't look like today's Immaculate Football. Today's is grid #${todayImm.football} (Pacific).` };
+    }
+  } else if (parsed.game === 'immaculateFooty') {
+    if (parsed.gridId !== todayImm.footy) {
+      return { allowed: false, message: `That doesn't look like today's Immaculate Footy. Today's is grid #${todayImm.footy} (Pacific).` };
+    }
+  }
+  return { allowed: true };
+}
+
 const DATA_FILE =
   process.env.LEADERBOARD_FILE ||
   path.join(__dirname, '..', 'data', 'leaderboard.json');
@@ -285,49 +378,84 @@ function parseGameResult(text) {
     };
   }
 
-  // Statpad (baseball or football)
+  // Statpad (baseball or football/NFL)
   if (/StatpadGame\s*#\s*\d+/i.test(text)) {
     const puzzleMatch = text.match(/StatpadGame\s*#\s*(\d+)/i);
     const puzzleId = puzzleMatch ? puzzleMatch[1] : null;
     const percentileMatch = text.match(/Percentile:\s*([\d.]+)\s*%?/i);
     const percentile = percentileMatch ? parseFloat(percentileMatch[1]) : null;
+    const gameIds = getStatpadGameIdsToday();
+    const hasBaseballEmoji = /⚾|:baseball:/i.test(text);
+    const hasFootballEmoji = /🏈|:football:/i.test(text);
+    const hasTotalScore = /Total Score:/i.test(text);
+    const hasNFLHint = /statpadgame\.com\/NFL/i.test(text) || /\bNFL\b/i.test(text);
+    const hasBaseballHint = /\bBA\b/i.test(text) || /\bSV\b/i.test(text);
 
+    const pickStatpadGame = (preferBaseball, preferFootball) => {
+      if (preferBaseball) {
+        if (/Average Score:/i.test(text)) {
+          const avgMatch = text.match(/Average Score:\s*([.\d]+)[\s\S]*?BA/i);
+          return { game: 'statpadBaseball', puzzleId, avg: avgMatch ? parseFloat(avgMatch[1]) : null, percentile };
+        }
+        return { game: 'statpadBaseball', puzzleId, avg: null, percentile };
+      }
+      if (preferFootball) {
+        const totalMatch = text.match(/Total Score:\s*(\d+)/i);
+        const totalScore = totalMatch ? parseInt(totalMatch[1], 10) : null;
+        return { game: 'statpadFootball', puzzleId, totalScore, percentile };
+      }
+      return null;
+    };
+
+    // 1) Stateless: today's game # from time (A = A0 + d, B = B0 + d)
+    if (puzzleId != null && (gameIds.baseball != null || gameIds.football != null)) {
+      if (puzzleId === gameIds.baseball) {
+        const out = pickStatpadGame(true, false);
+        if (out) return out;
+      }
+      if (puzzleId === gameIds.football) {
+        const out = pickStatpadGame(false, true);
+        if (out) return out;
+      }
+    }
+
+    // 2) Classify by emoji (baseball ⚾/:baseball: vs football 🏈/:football:)
+    if (hasBaseballEmoji && !hasFootballEmoji) {
+      const out = pickStatpadGame(true, false);
+      if (out) return out;
+    }
+    if (hasFootballEmoji && !hasBaseballEmoji) {
+      const out = pickStatpadGame(false, true);
+      if (out) return out;
+    }
+
+    // 3) Fallback: Average Score / BA / SV / NFL URL / word NFL
     if (/Average Score:/i.test(text)) {
       const avgMatch = text.match(/Average Score:\s*([.\d]+)[\s\S]*?BA/i);
       const avg = avgMatch ? parseFloat(avgMatch[1]) : null;
-      return {
-        game: 'statpadBaseball',
-        puzzleId,
-        avg,
-        percentile,
-      };
+      return { game: 'statpadBaseball', puzzleId, avg, percentile };
     }
 
-    if (/Total Score:/i.test(text)) {
+    if (hasTotalScore) {
       const totalMatch = text.match(/Total Score:\s*(\d+)/i);
       const totalScore = totalMatch ? parseInt(totalMatch[1], 10) : null;
-      return {
-        game: 'statpadFootball',
-        puzzleId,
-        totalScore,
-        percentile,
-      };
+      if (hasBaseballHint) {
+        return { game: 'statpadBaseball', puzzleId, avg: null, percentile };
+      }
+      if (hasNFLHint) {
+        return { game: 'statpadFootball', puzzleId, totalScore, percentile };
+      }
+      return { game: 'statpadFootball', puzzleId, totalScore, percentile };
     }
 
-    // Fallback: StatpadGame #N and Percentile but no Average/Total line (e.g. link-only or truncated)
     if (puzzleId != null) {
-      return {
-        game: 'statpadFootball',
-        puzzleId,
-        totalScore: null,
-        percentile,
-      };
+      if (hasNFLHint) return { game: 'statpadFootball', puzzleId, totalScore: null, percentile };
+      return { game: 'statpadBaseball', puzzleId, avg: null, percentile };
     }
   }
 
-  // Immaculate Grid / Footy
+  // Immaculate Grid / Footy (4 variants: Baseball, Basketball, Football, Footy)
   if (/Immaculate\s+Grid/i.test(text) || /Immaculate\s+Footy/i.test(text)) {
-    // Baseball / men's basketball / football share formats
     const gridMatch = text.match(
       /(Immaculate\s+Grid(?:\s*\(Men's\))?|Immaculate\s+Footy)\s+(\d+)\s+([0-9X])\/9/i,
     );
@@ -345,20 +473,29 @@ function parseGameResult(text) {
     const guesses = guessesToken === 'X' ? null : parseInt(guessesToken, 10);
 
     let gameKey = 'immaculateBaseball';
-    const lower = text.toLowerCase();
-
-    if (/immaculate\s+footy/i.test(text) || lower.includes('immaculate footy')) {
-      gameKey = 'immaculateFooty';
-    } else if (/Immaculate\s+Grid\s*\(Men's\)/i.test(label) || lower.includes('basketball/mens')) {
-      gameKey = 'immaculateBasketball';
-    } else if (lower.includes('immaculate grid') && (lower.includes('football') || lower.includes('nfl'))) {
-      gameKey = 'immaculateFootball';
-    } else if (lower.includes(':football:') || lower.includes('immaculate-grid/football')) {
-      gameKey = 'immaculateFootball';
-    } else if (lower.includes(':basketball:')) {
-      gameKey = 'immaculateBasketball';
-    } else if (lower.includes(':baseball:')) {
-      gameKey = 'immaculateBaseball';
+    const gridIds = getImmaculateGridIdsToday();
+    const matches = [];
+    if (gridId === gridIds.baseball) matches.push('immaculateBaseball');
+    if (gridId === gridIds.basketball) matches.push('immaculateBasketball');
+    if (gridId === gridIds.football) matches.push('immaculateFootball');
+    if (gridId === gridIds.footy) matches.push('immaculateFooty');
+    if (matches.length === 1) {
+      gameKey = matches[0];
+    } else {
+      const lower = text.toLowerCase();
+      if (/immaculate\s+footy/i.test(text) || lower.includes('immaculate footy')) {
+        gameKey = 'immaculateFooty';
+      } else if (/Immaculate\s+Grid\s*\(Men's\)/i.test(label) || lower.includes('basketball/mens')) {
+        gameKey = 'immaculateBasketball';
+      } else if (lower.includes('immaculate grid') && (lower.includes('football') || lower.includes('nfl'))) {
+        gameKey = 'immaculateFootball';
+      } else if (lower.includes(':football:') || lower.includes('immaculate-grid/football')) {
+        gameKey = 'immaculateFootball';
+      } else if (lower.includes(':basketball:')) {
+        gameKey = 'immaculateBasketball';
+      } else if (lower.includes(':baseball:')) {
+        gameKey = 'immaculateBaseball';
+      }
     }
 
     return {
@@ -1310,6 +1447,12 @@ app.event('app_mention', async ({ event, say, client }) => {
     await replyToUser(client, event, "I couldn’t load this channel’s data. Try again.");
     return;
   }
+  const todayCheck = ensurePuzzleIsFromToday(parsed);
+  if (!todayCheck.allowed) {
+    await replyToUser(client, event, todayCheck.message);
+    return;
+  }
+
   let result;
 
   if (parsed.game === 'wordle') {
@@ -1701,12 +1844,22 @@ function runTests() {
   // ——— parseGameResult: Statpad ———
   const sb = parseGameResult('StatpadGame #10\nAverage Score: .339 BA\nPercentile: 92.5%');
   ok(sb && sb.game === 'statpadBaseball' && sb.puzzleId === '10' && sb.percentile === 92.5 && sb.avg === 0.339, 'parseGameResult Statpad Baseball');
-  const sf = parseGameResult('StatpadGame #25\nTotal Score: 164 SV 🔥\nGuesses: 8\nPercentile: 54.4%');
-  ok(sf && sf.game === 'statpadFootball' && sf.puzzleId === '25' && sf.percentile === 54.4 && sf.totalScore === 164, 'parseGameResult Statpad Football');
+  const sf = parseGameResult('StatpadGame #999\nTotal Score: 164\nGuesses: 8\nPercentile: 54.4%');
+  ok(sf && sf.game === 'statpadFootball' && sf.puzzleId === '999' && sf.percentile === 54.4 && sf.totalScore === 164, 'parseGameResult Statpad Football (no SV/BA, fallback)');
   const sfSpace = parseGameResult('StatpadGame #1\nPercentile: 50.0 %\nTotal Score: 100');
   ok(sfSpace && sfSpace.game === 'statpadFootball' && sfSpace.percentile === 50, 'parseGameResult Statpad Percentile with space before %');
   const sfFallback = parseGameResult('StatpadGame #7\nPercentile: 60%');
-  ok(sfFallback && sfFallback.game === 'statpadFootball' && sfFallback.puzzleId === '7' && sfFallback.totalScore === null && sfFallback.percentile === 60, 'parseGameResult Statpad fallback (no Total/Average)');
+  ok(sfFallback && sfFallback.game === 'statpadBaseball' && sfFallback.puzzleId === '7' && sfFallback.percentile === 60, 'parseGameResult Statpad fallback (no Total/Average → Baseball)');
+  const sbSV = parseGameResult('StatpadGame #25\nTotal Score: 3 SV 🔥\nGuesses: 9\nPercentile: 1.7%\nhttps://www.statpadgame.com/');
+  ok(sbSV && sbSV.game === 'statpadBaseball' && sbSV.puzzleId === '25' && sbSV.percentile === 1.7, 'parseGameResult Statpad Baseball (Total Score + SV = saves)');
+  const sfNFL = parseGameResult('StatpadGame #999\nTotal Score: 164\nPercentile: 54%\nhttps://www.statpadgame.com/NFL');
+  ok(sfNFL && sfNFL.game === 'statpadFootball' && sfNFL.puzzleId === '999' && sfNFL.totalScore === 164, 'parseGameResult Statpad NFL (URL has /NFL)');
+  const sbEmoji = parseGameResult('\u26BE\uFE0F:gem: StatpadGame #25 :baseball:\uFE0F:gem:\nPercentile: 54%');
+  ok(sbEmoji && sbEmoji.game === 'statpadBaseball' && sbEmoji.puzzleId === '25', 'parseGameResult Statpad Baseball (baseball emoji)');
+  const sfEmoji = parseGameResult(':football::gem: StatpadGame #8 :football::gem:\nPercentile: 50%');
+  ok(sfEmoji && sfEmoji.game === 'statpadFootball' && sfEmoji.puzzleId === '8', 'parseGameResult Statpad NFL (football emoji)');
+  const statpadIds = getStatpadGameIdsToday();
+  ok(statpadIds.baseball != null && statpadIds.football != null && parseInt(statpadIds.baseball, 10) - parseInt(statpadIds.football, 10) === STATPAD_BASEBALL_GAME_0 - STATPAD_NFL_GAME_0, 'getStatpadGameIdsToday stateless (A-B constant)');
 
   // ——— parseGameResult: Immaculate ———
   const ib = parseGameResult('Immaculate Grid 42 5/9\nRarity: 0.001');
