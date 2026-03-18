@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/app.js",
     "dev": "node --watch src/app.js",
-    "test": "RUN_TESTS=1 node src/app.js"
+    "test": "node test/puzzleDates.test.js"
   },
   "keywords": [
     "slack",

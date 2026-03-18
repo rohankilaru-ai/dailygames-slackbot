@@ -1,0 +1,149 @@
+'use strict';
+
+const { DateTime } = require('luxon');
+
+const TZ = 'America/Los_Angeles';
+
+// Wordle numbering anchored so that 2026-03-07 is puzzle #1722.
+const WORDLE_EPOCH = '2021-06-20';
+/** Sports Edition numbering (puzzle #530 on 2026-03-07); distinct from main NYT Connections. */
+const CONNECTIONS_EPOCH = '2024-09-24';
+const STATPAD_BASEBALL_EPOCH = '2026-02-11';
+const STATPAD_NFL_EPOCH = '2026-02-28';
+const STATPAD_NBA_EPOCH = '2026-03-14';
+const IMMACULATE_BASEBALL_EPOCH = '2023-04-04';
+const IMMACULATE_BASKETBALL_EPOCH = '2023-07-25';
+const IMMACULATE_FOOTBALL_EPOCH = '2023-07-20';
+const IMMACULATE_FOOTY_EPOCH = '2023-08-17';
+
+/** @param {{ now?: import('luxon').DateTime, env?: NodeJS.ProcessEnv }} opts */
+function getPuzzleFallbackDate(opts = {}) {
+  const env = opts.env ?? process.env;
+  const raw = env.PUZZLE_FALLBACK_DATE;
+  if (raw == null || String(raw).trim() === '') return null;
+  const s = String(raw).trim();
+  const dt = DateTime.fromISO(s, { zone: TZ });
+  if (!dt.isValid) return null;
+  return dt.startOf('day');
+}
+
+/** @param {{ now?: import('luxon').DateTime, env?: NodeJS.ProcessEnv }} opts */
+function getMidnightPacificDate(opts = {}) {
+  const fallback = getPuzzleFallbackDate(opts);
+  if (fallback != null) return fallback;
+  const now = opts.now ?? DateTime.now();
+  return now.setZone(TZ).startOf('day');
+}
+
+/** @param {{ now?: import('luxon').DateTime, env?: NodeJS.ProcessEnv }} opts */
+function get3amPacificGameDate(opts = {}) {
+  const fallback = getPuzzleFallbackDate(opts);
+  const now = (opts.now ?? DateTime.now()).setZone(TZ);
+  const rollover = now.set({ hour: 3, minute: 0, second: 0, millisecond: 0 });
+  const before3am = now < rollover;
+  if (fallback != null) {
+    return before3am ? fallback.minus({ days: 1 }) : fallback;
+  }
+  const gameDate = before3am ? now.minus({ days: 1 }) : now;
+  return gameDate.startOf('day');
+}
+
+function daysSince(isoEpoch) {
+  const epoch = DateTime.fromISO(isoEpoch, { zone: TZ }).startOf('day');
+  return (dt) => Math.max(0, Math.floor(dt.diff(epoch, 'days').days));
+}
+
+/** @param {{ env?: NodeJS.ProcessEnv }} opts */
+function puzzleOverride(key, opts = {}) {
+  const env = opts.env ?? process.env;
+  const raw = env[key];
+  if (raw == null || String(raw).trim() === '') return null;
+  return String(raw).trim();
+}
+
+/** @param {{ now?: import('luxon').DateTime, env?: NodeJS.ProcessEnv }} opts */
+function getWordlePuzzleIdToday(opts = {}) {
+  const override = puzzleOverride('PUZZLE_OVERRIDE_WORDLE', opts);
+  if (override != null) return override;
+  try {
+    const day = getMidnightPacificDate(opts);
+    const n = daysSince(WORDLE_EPOCH)(day) + 1;
+    return String(n);
+  } catch (err) {
+    const fallback = puzzleOverride('PUZZLE_OVERRIDE_WORDLE', opts);
+    return fallback != null ? fallback : '0';
+  }
+}
+
+/** @param {{ now?: import('luxon').DateTime, env?: NodeJS.ProcessEnv }} opts */
+function getConnectionsPuzzleIdToday(opts = {}) {
+  const override = puzzleOverride('PUZZLE_OVERRIDE_CONNECTIONS', opts);
+  if (override != null) return override;
+  try {
+    const day = getMidnightPacificDate(opts);
+    const n = daysSince(CONNECTIONS_EPOCH)(day) + 1;
+    return String(n);
+  } catch (err) {
+    const fallback = puzzleOverride('PUZZLE_OVERRIDE_CONNECTIONS', opts);
+    return fallback != null ? fallback : '0';
+  }
+}
+
+/** @param {{ now?: import('luxon').DateTime, env?: NodeJS.ProcessEnv }} opts */
+function getStatpadGameIdsToday(opts = {}) {
+  const overrideB = puzzleOverride('PUZZLE_OVERRIDE_STATPAD_BASEBALL', opts);
+  const overrideF = puzzleOverride('PUZZLE_OVERRIDE_STATPAD_NFL', opts);
+  const overrideN = puzzleOverride('PUZZLE_OVERRIDE_STATPAD_NBA', opts);
+  if (overrideB != null && overrideF != null && overrideN != null) {
+    return { baseball: overrideB, football: overrideF, nba: overrideN };
+  }
+  try {
+    const day = get3amPacificGameDate(opts);
+    const baseball = overrideB != null ? overrideB : String(daysSince(STATPAD_BASEBALL_EPOCH)(day) + 1);
+    const football = overrideF != null ? overrideF : String(daysSince(STATPAD_NFL_EPOCH)(day) + 1);
+    const nba = overrideN != null ? overrideN : String(daysSince(STATPAD_NBA_EPOCH)(day) + 1);
+    return { baseball, football, nba };
+  } catch (err) {
+    return { baseball: overrideB ?? '0', football: overrideF ?? '0', nba: overrideN ?? '0' };
+  }
+}
+
+/** @param {{ now?: import('luxon').DateTime, env?: NodeJS.ProcessEnv }} opts */
+function getImmaculateGridIdsToday(opts = {}) {
+  const o = {
+    baseball: puzzleOverride('PUZZLE_OVERRIDE_IMMACULATE_BASEBALL', opts),
+    basketball: puzzleOverride('PUZZLE_OVERRIDE_IMMACULATE_BASKETBALL', opts),
+    football: puzzleOverride('PUZZLE_OVERRIDE_IMMACULATE_FOOTBALL', opts),
+    footy: puzzleOverride('PUZZLE_OVERRIDE_IMMACULATE_FOOTY', opts),
+  };
+  const allOverridden = o.baseball != null && o.basketball != null && o.football != null && o.footy != null;
+  if (allOverridden) return { baseball: o.baseball, basketball: o.basketball, football: o.football, footy: o.footy };
+  try {
+    const day = get3amPacificGameDate(opts);
+    return {
+      baseball: o.baseball ?? String(daysSince(IMMACULATE_BASEBALL_EPOCH)(day) + 1),
+      basketball: o.basketball ?? String(daysSince(IMMACULATE_BASKETBALL_EPOCH)(day) + 1),
+      football: o.football ?? String(daysSince(IMMACULATE_FOOTBALL_EPOCH)(day) + 1),
+      footy: o.footy ?? String(daysSince(IMMACULATE_FOOTY_EPOCH)(day) + 1),
+    };
+  } catch (err) {
+    return {
+      baseball: o.baseball ?? '0',
+      basketball: o.basketball ?? '0',
+      football: o.football ?? '0',
+      footy: o.footy ?? '0',
+    };
+  }
+}
+
+module.exports = {
+  TZ,
+  getPuzzleFallbackDate,
+  getMidnightPacificDate,
+  get3amPacificGameDate,
+  getWordlePuzzleIdToday,
+  getConnectionsPuzzleIdToday,
+  getStatpadGameIdsToday,
+  getImmaculateGridIdsToday,
+  daysSince,
+};

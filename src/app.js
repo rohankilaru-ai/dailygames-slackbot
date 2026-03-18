@@ -72,6 +72,10 @@ function ensurePuzzleIsFromToday(parsed) {
     if (parsed.puzzleId !== todayStatpad.football) {
       return { allowed: false, message: `That doesn't look like today's Statpad NFL. Today's is game #${todayStatpad.football} (Pacific).` };
     }
+  } else if (parsed.game === 'statpadNba') {
+    if (parsed.puzzleId !== todayStatpad.nba) {
+      return { allowed: false, message: `That doesn't look like today's Statpad NBA. Today's is game #${todayStatpad.nba} (Pacific).` };
+    }
   } else if (parsed.game === 'immaculateBaseball') {
     if (parsed.gridId !== todayImm.baseball) {
       return { allowed: false, message: `That doesn't look like today's Immaculate Baseball. Today's is grid #${todayImm.baseball} (Pacific).` };
@@ -102,6 +106,7 @@ function emptyChannelData() {
     connections: { perPuzzle: {}, perUser: {} },
     statpadBaseball: { perPuzzle: {}, perUser: {} },
     statpadFootball: { perPuzzle: {}, perUser: {} },
+    statpadNba: { perPuzzle: {}, perUser: {} },
     immaculateBaseball: { perGrid: {}, perUser: {} },
     immaculateBasketball: { perGrid: {}, perUser: {} },
     immaculateFootball: { perGrid: {}, perUser: {} },
@@ -134,6 +139,7 @@ function loadData() {
       if (parsed.connections) legacy.connections = parsed.connections;
       if (parsed.statpadBaseball) legacy.statpadBaseball = parsed.statpadBaseball;
       if (parsed.statpadFootball) legacy.statpadFootball = parsed.statpadFootball;
+      if (parsed.statpadNba) legacy.statpadNba = parsed.statpadNba;
       if (parsed.immaculateBaseball) legacy.immaculateBaseball = parsed.immaculateBaseball;
       if (parsed.immaculateBasketball) legacy.immaculateBasketball = parsed.immaculateBasketball;
       if (parsed.immaculateFootball) legacy.immaculateFootball = parsed.immaculateFootball;
@@ -448,7 +454,7 @@ function parseGameResult(text) {
     };
   }
 
-  // Statpad (baseball or football/NFL)
+  // Statpad (baseball, football/NFL, or NBA)
   if (/StatpadGame\s*#\s*\d+/i.test(text)) {
     const puzzleMatch = text.match(/StatpadGame\s*#\s*(\d+)/i);
     const puzzleId = puzzleMatch ? puzzleMatch[1] : null;
@@ -459,11 +465,18 @@ function parseGameResult(text) {
     const gameIds = getStatpadGameIdsToday();
     const hasBaseballEmoji = /⚾|:baseball:/i.test(text);
     const hasFootballEmoji = /🏈|:football:/i.test(text);
+    const hasBasketballEmoji = /🏀|:basketball:/i.test(text);
     const hasTotalScore = /Total Score:/i.test(text);
     const hasNFLHint = /statpadgame\.com\/NFL/i.test(text) || /\bNFL\b/i.test(text);
+    const hasNBAHint = /statpadgame\.com\/NBA/i.test(text) || /\bNBA\b/i.test(text) || /TrpDbl/i.test(text);
     const hasBaseballHint = /\bBA\b/i.test(text) || /\bSV\b/i.test(text);
 
-    const pickStatpadGame = (preferBaseball, preferFootball) => {
+    const pickStatpadGame = (preferBaseball, preferFootball, preferNba) => {
+      if (preferNba) {
+        const totalMatch = text.match(/Total Score:\s*(\d+)/i);
+        const totalScore = totalMatch ? parseInt(totalMatch[1], 10) : null;
+        return { game: 'statpadNba', puzzleId, totalScore, percentile, guesses };
+      }
       if (preferBaseball) {
         if (/Average Score:/i.test(text)) {
           const avgMatch = text.match(/Average Score:\s*([.\d]+)[\s\S]*?BA/i);
@@ -485,29 +498,43 @@ function parseGameResult(text) {
       return null;
     };
 
-    // 1) Stateless: today's game # from time (A = A0 + d, B = B0 + d)
-    if (puzzleId != null && (gameIds.baseball != null || gameIds.football != null)) {
+    // 1) Match by today's game number
+    if (puzzleId != null) {
+      if (puzzleId === gameIds.nba) {
+        const out = pickStatpadGame(false, false, true);
+        if (out) return out;
+      }
       if (puzzleId === gameIds.baseball) {
-        const out = pickStatpadGame(true, false);
+        const out = pickStatpadGame(true, false, false);
         if (out) return out;
       }
       if (puzzleId === gameIds.football) {
-        const out = pickStatpadGame(false, true);
+        const out = pickStatpadGame(false, true, false);
         if (out) return out;
       }
     }
 
-    // 2) Classify by emoji (baseball ⚾/:baseball: vs football 🏈/:football:)
-    if (hasBaseballEmoji && !hasFootballEmoji) {
-      const out = pickStatpadGame(true, false);
+    // 2) Classify by emoji (basketball 🏀/:basketball: vs baseball ⚾/:baseball: vs football 🏈/:football:)
+    if (hasBasketballEmoji && !hasBaseballEmoji && !hasFootballEmoji) {
+      const out = pickStatpadGame(false, false, true);
       if (out) return out;
     }
-    if (hasFootballEmoji && !hasBaseballEmoji) {
-      const out = pickStatpadGame(false, true);
+    if (hasBaseballEmoji && !hasFootballEmoji && !hasBasketballEmoji) {
+      const out = pickStatpadGame(true, false, false);
+      if (out) return out;
+    }
+    if (hasFootballEmoji && !hasBaseballEmoji && !hasBasketballEmoji) {
+      const out = pickStatpadGame(false, true, false);
       if (out) return out;
     }
 
-    // 3) Fallback: Average Score / BA / SV / NFL URL / word NFL
+    // 3) Fallback: URL hints, stats, etc.
+    if (hasNBAHint) {
+      const totalMatch = text.match(/Total Score:\s*(\d+)/i);
+      const totalScore = totalMatch ? parseInt(totalMatch[1], 10) : null;
+      return { game: 'statpadNba', puzzleId, totalScore, percentile, guesses };
+    }
+
     if (/Average Score:/i.test(text)) {
       const avgMatch = text.match(/Average Score:\s*([.\d]+)[\s\S]*?BA/i);
       const avg = avgMatch ? parseFloat(avgMatch[1]) : null;
@@ -697,6 +724,33 @@ function recordStatpadFootballResult(channelId, userId, info) {
   ch.statpadFootball.perPuzzle[puzzleId] = perPuzzle;
   perUser.lastSubmissionDate = today;
   ch.statpadFootball.perUser[userId] = perUser;
+
+  if (!saveData(data)) return { saveError: true };
+  return { alreadySubmitted: false };
+}
+
+function recordStatpadNbaResult(channelId, userId, info) {
+  const { puzzleId, totalScore, percentile, guesses } = info;
+  if (!puzzleId) return { error: 'NO_PUZZLE' };
+  const ch = getChannelData(channelId);
+  if (!ch) return { error: 'NO_CHANNEL' };
+  if (!ch.statpadNba) ch.statpadNba = { perPuzzle: {}, perUser: {} };
+  if (!ch.statpadNba.perUser) ch.statpadNba.perUser = {};
+  if (!ch.statpadNba.perPuzzle) ch.statpadNba.perPuzzle = {};
+  const today = getTodayPT();
+  const perUser = ch.statpadNba.perUser[userId] || {};
+  if (perUser.lastSubmissionDate === today) return { alreadySubmittedToday: true };
+
+  const perPuzzle = ch.statpadNba.perPuzzle[puzzleId] || { submissions: {} };
+  if (perPuzzle.submissions[userId]) {
+    ch.statpadNba.perPuzzle[puzzleId] = perPuzzle;
+    return { alreadySubmitted: true };
+  }
+
+  perPuzzle.submissions[userId] = { totalScore, percentile, guesses: guesses || null };
+  ch.statpadNba.perPuzzle[puzzleId] = perPuzzle;
+  perUser.lastSubmissionDate = today;
+  ch.statpadNba.perUser[userId] = perUser;
 
   if (!saveData(data)) return { saveError: true };
   return { alreadySubmitted: false };
@@ -1162,6 +1216,7 @@ const DAILY_GAMES_LIST = [
   { title: 'Connections: Sports Edition', link: 'https://www.nytimes.com/athletic/connections-sports-edition/' },
   { title: 'Statpad Baseball', link: 'https://www.statpadgame.com/' },
   { title: 'Statpad NFL', link: 'https://www.statpadgame.com/NFL' },
+  { title: 'Statpad NBA', link: 'https://www.statpadgame.com/NBA' },
   { title: 'Immaculate Grid (Baseball)', link: 'https://www.sports-reference.com/immaculate-grid/' },
   { title: "Immaculate Grid (Men's Basketball)", link: 'https://www.sports-reference.com/immaculate-grid/basketball/mens' },
   { title: 'Immaculate Grid (Football)', link: 'https://www.sports-reference.com/immaculate-grid/football' },
@@ -1517,6 +1572,37 @@ async function handleLeaderboardQuery(text, event, client) {
     return;
   }
 
+  if (lower.includes('statpad') && lower.includes('nba')) {
+    const perPuzzle = (ch.statpadNba && ch.statpadNba.perPuzzle) || {};
+    const todayId = getStatpadGameIdsToday().nba;
+    const daily = todayId
+      ? buildStatpadDailyLeaderboard(perPuzzle, todayId, 'nba')
+      : [];
+    const overall = buildStatpadOverallCompletionsLeaderboard(
+      perPuzzle,
+      'nba',
+    );
+
+    let textOut = '';
+    if (todayId && daily.length) {
+      textOut += `*Statpad NBA daily leaderboard (game #${todayId}):*\n${statpadNote}\n${daily.join(
+        '\n',
+      )}\n\n`;
+    } else if (todayId && !daily.length) {
+      textOut += `*Statpad NBA daily leaderboard (game #${todayId}):*\n${statpadNote}\nNo submissions for today's game yet.\n\n`;
+    }
+    if (overall.length) {
+      textOut +=
+        '*Statpad NBA overall (most games completed; ties = same rank):*\n' +
+        overall.join('\n');
+    }
+    if (!textOut) {
+      textOut = 'No Statpad NBA results recorded yet in this channel.';
+    }
+    await replyToUserLeaderboard(client, event, textOut);
+    return;
+  }
+
   if (lower.includes('statpad')) {
     const perPuzzle = (ch.statpadBaseball && ch.statpadBaseball.perPuzzle) || {};
     const todayId = getStatpadGameIdsToday().baseball;
@@ -1551,7 +1637,7 @@ async function handleLeaderboardQuery(text, event, client) {
   await replyToUser(
     client,
     event,
-    'I can show leaderboards for `wordle`, `sports connections`, `statpad`, and `statpad nfl`. For example: `@SAGBDailyPuzzles leaderboard sports connections`.',
+    'I can show leaderboards for `wordle`, `sports connections`, `statpad`, `statpad nfl`, and `statpad nba`. For example: `@SAGBDailyPuzzles leaderboard sports connections`.',
   );
 }
 
@@ -1569,6 +1655,7 @@ const HELP_RESPONSE = [
   '- `@SAGBDailyPuzzles leaderboard sports connections` — today’s Sports Connections fastest times + overall solved.',
   '- `@SAGBDailyPuzzles leaderboard statpad` — Statpad Baseball daily + season points.',
   '- `@SAGBDailyPuzzles leaderboard statpad nfl` — Statpad NFL daily + season points.',
+  '- `@SAGBDailyPuzzles leaderboard statpad nba` — Statpad NBA daily + season points.',
   '- `@SAGBDailyPuzzles leaderboard immaculate baseball` — Immaculate Baseball daily rarity + overall completions.',
   '- `@SAGBDailyPuzzles leaderboard immaculate basketball` — Immaculate Men’s Basketball daily rarity + overall completions.',
   '- `@SAGBDailyPuzzles leaderboard immaculate football` — Immaculate Football daily rarity + overall completions.',
@@ -1851,6 +1938,40 @@ app.event('app_mention', async ({ event, say, client }) => {
     return;
   }
 
+  if (parsed.game === 'statpadNba') {
+    result = recordStatpadNbaResult(channelId, userId, parsed);
+    if (result.saveError) {
+      await replyToUser(client, event, "Your result was recorded but failed to save. Please try again in a moment.");
+      return;
+    }
+    if (result.alreadySubmittedToday) {
+      await replyToUser(client, event, "You already submitted a result for Statpad NBA today. Only one submission per game per day (Pacific time) is allowed.");
+      return;
+    }
+    if (result.alreadySubmitted) {
+      await replyToUser(
+        client,
+        event,
+        `You already submitted a Statpad NBA result for game #${parsed.puzzleId}. I only count your first @mention.`,
+      );
+      return;
+    }
+    if (result.error === 'NO_PUZZLE') {
+      await replyToUser(
+        client,
+        event,
+        'I could not find a Statpad NBA game number in that message.',
+      );
+      return;
+    }
+    await replyToUser(
+      client,
+      event,
+      `Recorded your Statpad NBA game #${parsed.puzzleId} result (percentile ${parsed.percentile ?? 'n/a'}%).`,
+    );
+    return;
+  }
+
   if (parsed.game === 'immaculateBaseball') {
     result = recordImmaculateBaseballResult(channelId, userId, parsed);
     if (result.saveError) {
@@ -1983,7 +2104,7 @@ app.event('app_mention', async ({ event, say, client }) => {
   await replyToUser(
     client,
     event,
-    'I support Wordle, Sports Connections, and Statpad (baseball + NFL). Share a result with an @mention, or say `leaderboard wordle`, `leaderboard sports connections`, `leaderboard statpad`, or `leaderboard statpad nfl`.',
+    'I support Wordle, Sports Connections, and Statpad (baseball, NFL, NBA). Share a result with an @mention, or say `leaderboard wordle`, `leaderboard sports connections`, `leaderboard statpad`, `leaderboard statpad nfl`, or `leaderboard statpad nba`.',
   );
   } catch (err) {
     console.error('app_mention handler error:', err?.message || err, err?.stack);
