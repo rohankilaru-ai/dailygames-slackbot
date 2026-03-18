@@ -1378,7 +1378,44 @@ app.command('/dailygame', async ({ ack, respond }) => {
   }
 });
 
+const LEADERBOARD_HELP = [
+  '*How Leaderboard Scoring Works*',
+  '',
+  '*Wordle*',
+  '• Stars: 1 guess = 6★, 2 = 5★, 3 = 4★, 4 = 3★, 5 = 2★, 6 = 1★',
+  '• Your score = average stars across all games',
+  '',
+  '*Connections*',
+  '• Speed score: 100 − (avg time in seconds ÷ 3)',
+  '• Faster solves = higher score',
+  '',
+  '*Statpad (Baseball/NFL/NBA)*',
+  '• Base score = your percentile (0-100)',
+  '• Small penalty for extra guesses beyond 5:',
+  '  5 guesses = 0 penalty (perfect!)',
+  '  6 guesses = −1.5 pts, 7 = −2.1, 8 = −2.6, 9 = −3.0',
+  '• Near-perfect play is barely penalized!',
+  '',
+  '*Immaculate Grid*',
+  '• Score = (100 − rarity) + (correct answers × 2)',
+  '• Lower rarity = better, more correct = better',
+  '• Example: 9/9 with rarity 5 → 95 + 18 = 113 pts',
+  '',
+  '*Participation Bonus (Overall Leaderboards)*',
+  '• Your score is multiplied by how many games you\'ve played:',
+  '  1 game = 55%, 3 = 65%, 5 = 75%, 10+ = 100%',
+  '• This rewards consistent players over one-hit wonders!',
+  '• Example: 99 avg × 1 game = 54.5 pts',
+  '           85 avg × 10 games = 85 pts (consistent player wins)',
+].join('\n');
+
 async function handleLeaderboardQuery(text, event, client) {
+  const lower = (text || '').toLowerCase();
+  if (lower.includes('help') || lower.includes('how') || lower.includes('scoring') || lower.includes('explain')) {
+    await replyToUserLeaderboard(client, event, LEADERBOARD_HELP);
+    return;
+  }
+
   const channelId = event?.channel;
   if (channelId == null || channelId === '') {
     try {
@@ -1393,7 +1430,6 @@ async function handleLeaderboardQuery(text, event, client) {
     } catch (_) {}
     return;
   }
-  const lower = (text || '').toLowerCase();
 
   if (lower.includes('wordle')) {
     const overall = buildWordleOverallLeaderboard(ch.wordle);
