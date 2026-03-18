@@ -1317,8 +1317,9 @@ async function postDailyGames() {
                 'Reply in this thread and tag *@SAGBDailyPuzzles* with a command:\n\n' +
                 '• `leaderboard wordle`\n' +
                 '• `leaderboard sports connections`\n' +
-                '• `leaderboard statpad` / `leaderboard statpad nfl`\n' +
-                '• `leaderboard immaculate baseball` (or basketball, football, footy)\n\n' +
+                '• `leaderboard statpad` / `leaderboard statpad nfl` / `leaderboard statpad nba`\n' +
+                '• `leaderboard immaculate baseball` (or basketball, football, footy)\n' +
+                '• `leaderboard help` — how scoring works\n\n' +
                 'You can also use *@SAGBDailyPuzzles help* here. I\'ll reply in this thread.',
             },
           },
