@@ -883,56 +883,62 @@ function assignRanks(sortedEntries, getValue) {
   return result;
 }
 
-function computeVolumeAdjustedScores(qualitiesByUser, N0 = 10) {
-  const scores = [];
-  Object.entries(qualitiesByUser || {}).forEach(([userId, arr]) => {
-    if (!Array.isArray(arr) || !arr.length) return;
-    const n = arr.length;
-    const sum = arr.reduce((a, b) => a + b, 0);
-    const avgQ = sum / n;
-    const volumeFactor = 0.3 + 0.7 * Math.min(1, n / N0);
-    const score = avgQ * volumeFactor * 100;
-    scores.push({ userId, score, avgQ, count: n });
-  });
-  return scores;
-}
+/**
+ * SCORING SYSTEM OVERVIEW:
+ * - Wordle: Stars based on attempts (1 attempt = 6 stars, 6 attempts = 1 star, X = 0)
+ * - Connections: Time-based (faster = better)
+ * - Statpad: Percentile with tiny diminishing penalty for extra guesses beyond 5
+ * - Immaculate: Lower rarity = better, with bonus for more correct answers (9/9)
+ *
+ * DIMINISHING PENALTY FORMULA (Statpad):
+ *   penalty = 1.5 × √(extra_guesses)
+ *   5 guesses = 0 penalty, 6 = -1.5 points, 7 = -2.1, 8 = -2.6, 9 = -3.0
+ *   This rewards perfection but doesn't harshly punish near-perfect play.
+ */
 
 function buildWordleOverallLeaderboard(wordleData, limit = 10) {
   if (!wordleData) return [];
-  const qualitiesByUser = {};
+  const userStats = {};
   const perPuzzle = wordleData.perPuzzle || {};
+
   Object.values(perPuzzle).forEach((puzzle) => {
     if (!puzzle || !puzzle.submissions) return;
     Object.entries(puzzle.submissions).forEach(([userId, stats]) => {
+      if (!userStats[userId]) userStats[userId] = { totalStars: 0, gamesPlayed: 0, solved: 0 };
+      userStats[userId].gamesPlayed += 1;
+
       if (!stats || stats.solved !== true) {
-        // Treat unsolved as quality 0 but still a played game.
-        if (stats && stats.solved === false) {
-          if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
-          qualitiesByUser[userId].push(0);
-        }
         return;
       }
+
       const attempts = stats.attempts;
-      if (!Number.isFinite(attempts)) return;
-      const q = (7 - attempts) / 6;
-      const clamped = Math.max(0, Math.min(1, q));
-      if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
-      qualitiesByUser[userId].push(clamped);
+      if (!Number.isFinite(attempts) || attempts < 1 || attempts > 6) return;
+
+      userStats[userId].solved += 1;
+      const stars = 7 - attempts;
+      userStats[userId].totalStars += stars;
     });
   });
-  const scores = computeVolumeAdjustedScores(qualitiesByUser, 10);
-  if (!scores.length) return [];
-  scores.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
+
+  const entries = Object.entries(userStats)
+    .filter(([, s]) => s.gamesPlayed > 0)
+    .map(([userId, s]) => ({
+      userId,
+      avgStars: s.solved > 0 ? s.totalStars / s.solved : 0,
+      solved: s.solved,
+      played: s.gamesPlayed,
+    }));
+
+  entries.sort((a, b) => {
+    if (b.avgStars !== a.avgStars) return b.avgStars - a.avgStars;
+    if (b.solved !== a.solved) return b.solved - a.solved;
     return (a.userId || '').localeCompare(b.userId || '');
   });
-  const sliced = scores.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e.score).map(({ rank, entry }) => {
-    const scoreStr = entry.score.toFixed(1);
-    const avgPct = (entry.avgQ * 100).toFixed(1);
-    return `${rank}. <@${entry.userId}> — score ${scoreStr} (avg quality ${avgPct} over ${entry.count} game${
-      entry.count === 1 ? '' : 's'
-    })`;
+
+  const sliced = entries.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e.avgStars).map(({ rank, entry }) => {
+    const starsDisplay = entry.avgStars.toFixed(1);
+    return `${rank}. <@${entry.userId}> — avg ${starsDisplay}★ (${entry.solved}/${entry.played} solved)`;
   });
 }
 
@@ -968,238 +974,228 @@ function buildConnectionsDailyLeaderboard(connectionsData, puzzleId, limit = 10)
   });
 }
 
+/**
+ * Connections Overall Leaderboard:
+ * - Ranked by average solve time (faster = better)
+ * - Only counts solved puzzles with valid time
+ * - Shows average time and solve count
+ */
 function buildConnectionsOverallSolvedLeaderboard(connectionsData, limit = 10) {
   if (!connectionsData || !connectionsData.perPuzzle) return [];
-  const qualitiesByUser = {};
+
+  const userStats = {};
   const puzzles = connectionsData.perPuzzle || {};
-  Object.keys(puzzles).forEach((puzzleId) => {
-    const puzzle = puzzles[puzzleId];
+
+  Object.values(puzzles).forEach((puzzle) => {
     if (!puzzle || !puzzle.submissions) return;
-    const entries = Object.entries(puzzle.submissions).filter(
-      ([, s]) => s && s.solved && s.timeSeconds != null,
-    );
-    if (!entries.length) return;
-    entries.sort((a, b) => (a[1].timeSeconds ?? 0) - (b[1].timeSeconds ?? 0));
-    const N = entries.length;
-    entries.forEach(([userId, stats], index) => {
-      const r = index + 1;
-      let q = 1;
-      if (N > 1) {
-        q = (N - r) / (N - 1);
-      }
-      if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
-      qualitiesByUser[userId].push(q);
-    });
-    // Count fails (no timeSeconds or solved=false) as played with quality 0
-    Object.entries(puzzle.submissions || {}).forEach(([userId, stats]) => {
-      if (!stats || !stats.solved || stats.timeSeconds == null) {
-        if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
-        qualitiesByUser[userId].push(0);
+    Object.entries(puzzle.submissions).forEach(([userId, stats]) => {
+      if (!userStats[userId]) userStats[userId] = { totalTime: 0, solved: 0, played: 0 };
+      userStats[userId].played += 1;
+
+      if (stats && stats.solved && stats.timeSeconds != null) {
+        userStats[userId].solved += 1;
+        userStats[userId].totalTime += stats.timeSeconds;
       }
     });
   });
-  const scores = computeVolumeAdjustedScores(qualitiesByUser, 10);
-  if (!scores.length) return [];
-  scores.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
+
+  const entries = Object.entries(userStats)
+    .filter(([, s]) => s.solved > 0)
+    .map(([userId, s]) => ({
+      userId,
+      avgTime: s.totalTime / s.solved,
+      solved: s.solved,
+      played: s.played,
+    }));
+
+  entries.sort((a, b) => {
+    if (a.avgTime !== b.avgTime) return a.avgTime - b.avgTime;
+    if (b.solved !== a.solved) return b.solved - a.solved;
     return (a.userId || '').localeCompare(b.userId || '');
   });
-  const sliced = scores.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e.score).map(({ rank, entry }) => {
-    const scoreStr = entry.score.toFixed(1);
-    const avgPct = (entry.avgQ * 100).toFixed(1);
-    return `${rank}. <@${entry.userId}> — score ${scoreStr} (avg quality ${avgPct} over ${entry.count} game${
-      entry.count === 1 ? '' : 's'
-    })`;
+
+  const sliced = entries.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e.avgTime).map(({ rank, entry }) => {
+    const avgSecs = Math.round(entry.avgTime);
+    const mins = Math.floor(avgSecs / 60);
+    const secs = avgSecs % 60;
+    const timeStr = `${mins}:${secs.toString().padStart(2, '0')}`;
+    return `${rank}. <@${entry.userId}> — avg ${timeStr} (${entry.solved}/${entry.played} solved)`;
   });
 }
 
-function computeStatpadPoints(perPuzzle, type) {
-  const userPoints = {};
-  const puzzles = perPuzzle || {};
-
-  Object.keys(puzzles).forEach((puzzleId) => {
-    const puzzle = puzzles[puzzleId];
-    if (!puzzle || typeof puzzle.submissions !== 'object') return;
-    const submissions = Object.entries(puzzle.submissions || {}).map(
-      ([userId, stats]) => ({
-        userId,
-        ...stats,
-      }),
-    );
-    if (!submissions.length) return;
-
-    // Rank by percentile only (TDs, runs, yards, BA, etc. vary by puzzle and aren't comparable)
-    submissions.sort((a, b) => {
-      const pa = a.percentile ?? 0;
-      const pb = b.percentile ?? 0;
-      if (pb !== pa) return pb - pa;
-      return (a.userId || '').localeCompare(b.userId || '');
-    });
-
-    const ranks = new Map();
-    let lastPercentile = null;
-    let rank = 0;
-    let index = 0;
-    submissions.forEach((entry) => {
-      index += 1;
-      const pct = entry.percentile ?? 0;
-      if (pct !== lastPercentile) {
-        rank = index;
-        lastPercentile = pct;
-      }
-      ranks.set(entry.userId, rank);
-    });
-
-    ranks.forEach((r, userId) => {
-      let pts = 0;
-      if (r === 1) pts = 3;
-      else if (r === 2) pts = 2;
-      else if (r === 3) pts = 1;
-      if (!pts) return;
-      userPoints[userId] = (userPoints[userId] || 0) + pts;
-    });
-  });
-
-  return userPoints;
+/**
+ * Statpad Score Calculation:
+ * - Base score = percentile (0-100)
+ * - Penalty for guesses beyond 5: penalty = 1.5 × √(extra_guesses)
+ *   5 guesses = 0 penalty
+ *   6 guesses = -1.5 points
+ *   7 guesses = -2.1 points
+ *   8 guesses = -2.6 points
+ *   9 guesses = -3.0 points
+ *   10 guesses = -3.4 points
+ * Final score = percentile - penalty (minimum 0)
+ */
+function calculateStatpadScore(percentile, guesses) {
+  if (percentile == null) return 0;
+  const pct = Math.max(0, Math.min(100, percentile));
+  let penalty = 0;
+  if (guesses != null && guesses > 5) {
+    const extra = guesses - 5;
+    penalty = 1.5 * Math.sqrt(extra);
+  }
+  return Math.max(0, pct - penalty);
 }
 
 function buildStatpadDailyLeaderboard(perPuzzle, puzzleId, type, limit = 10) {
   const puzzle = (perPuzzle || {})[puzzleId];
   if (!puzzle) return [];
-  const submissions = Object.entries(puzzle.submissions || {}).map(
-    ([userId, stats]) => {
-      const pct =
-        typeof stats?.percentile === 'number'
-          ? Math.max(0, Math.min(100, stats.percentile))
-          : null;
-      const guesses = Number.isFinite(stats?.guesses) ? stats.guesses : null;
-      let quality = 0;
-      if (pct != null) {
-        let g = 1;
-        if (guesses != null && guesses >= 5) {
-          const over = guesses - 5;
-          g = 1 / (1 + 0.2 * over);
-        }
-        quality = (pct / 100) * g;
-      }
-      return { userId, ...stats, percentile: pct, guesses, quality };
-    },
-  );
-  // Rank by percentile + guesses (stats like TDs, runs, yards vary by puzzle)
+
+  const submissions = Object.entries(puzzle.submissions || {}).map(([userId, stats]) => {
+    const pct = typeof stats?.percentile === 'number' ? stats.percentile : null;
+    const guesses = Number.isFinite(stats?.guesses) ? stats.guesses : null;
+    const score = calculateStatpadScore(pct, guesses);
+    return { userId, percentile: pct, guesses, score };
+  });
+
   submissions.sort((a, b) => {
-    const qa = a.quality ?? 0;
-    const qb = b.quality ?? 0;
-    if (qb !== qa) return qb - qa;
-    const pa = a.percentile ?? 0;
-    const pb = b.percentile ?? 0;
-    if (pb !== pa) return pb - pa;
+    if (b.score !== a.score) return b.score - a.score;
+    if ((b.percentile ?? 0) !== (a.percentile ?? 0)) return (b.percentile ?? 0) - (a.percentile ?? 0);
     return (a.userId || '').localeCompare(b.userId || '');
   });
 
   const sliced = submissions.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e.quality ?? 0).map(({ rank, entry }) => {
-    const pctStr = entry.percentile != null ? `${entry.percentile}%` : 'n/a';
-    const gStr = entry.guesses != null ? `${entry.guesses} guesses` : 'guesses n/a';
-    return `${rank}. <@${entry.userId}> — ${pctStr} (${gStr})`;
+  return assignRanks(sliced, (e) => e.score).map(({ rank, entry }) => {
+    const pctStr = entry.percentile != null ? `${entry.percentile.toFixed(1)}%` : 'n/a';
+    const gStr = entry.guesses != null ? entry.guesses : '?';
+    const scoreStr = entry.score.toFixed(1);
+    return `${rank}. <@${entry.userId}> — ${pctStr}, ${gStr} guesses → score ${scoreStr}`;
   });
 }
 
-/** Statpad overall: most puzzles completed (same value consistency as Immaculate overall). */
 function buildStatpadOverallCompletionsLeaderboard(perPuzzle, type, limit = 10) {
   const puzzles = perPuzzle || {};
-  const qualitiesByUser = {};
+  const userStats = {};
+
   Object.keys(puzzles).forEach((puzzleId) => {
     const puzzle = puzzles[puzzleId];
     if (!puzzle || typeof puzzle.submissions !== 'object') return;
+
     Object.entries(puzzle.submissions || {}).forEach(([userId, stats]) => {
-      const pct = typeof stats?.percentile === 'number' ? Math.max(0, Math.min(100, stats.percentile)) : null;
-      let q = 0;
-      if (pct != null) {
-        const base = pct / 100;
-        let g = 1;
-        if (Number.isFinite(stats?.guesses) && stats.guesses >= 5) {
-          const over = stats.guesses - 5;
-          g = 1 / (1 + 0.2 * over);
-        }
-        q = Math.max(0, Math.min(1, base * g));
-      }
-      if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
-      qualitiesByUser[userId].push(q);
+      if (!userStats[userId]) userStats[userId] = { totalScore: 0, gamesPlayed: 0 };
+      userStats[userId].gamesPlayed += 1;
+
+      const pct = typeof stats?.percentile === 'number' ? stats.percentile : null;
+      const guesses = Number.isFinite(stats?.guesses) ? stats.guesses : null;
+      const score = calculateStatpadScore(pct, guesses);
+      userStats[userId].totalScore += score;
     });
   });
-  const scores = computeVolumeAdjustedScores(qualitiesByUser, 10);
-  if (!scores.length) return [];
-  scores.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
+
+  const entries = Object.entries(userStats)
+    .filter(([, s]) => s.gamesPlayed > 0)
+    .map(([userId, s]) => ({
+      userId,
+      avgScore: s.totalScore / s.gamesPlayed,
+      gamesPlayed: s.gamesPlayed,
+    }));
+
+  entries.sort((a, b) => {
+    if (b.avgScore !== a.avgScore) return b.avgScore - a.avgScore;
+    if (b.gamesPlayed !== a.gamesPlayed) return b.gamesPlayed - a.gamesPlayed;
     return (a.userId || '').localeCompare(b.userId || '');
   });
-  const sliced = scores.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e.score).map(({ rank, entry }) => {
-    const scoreStr = entry.score.toFixed(1);
-    const avgPct = (entry.avgQ * 100).toFixed(1);
-    return `${rank}. <@${entry.userId}> — score ${scoreStr} (avg percentile ${avgPct} over ${entry.count} game${
-      entry.count === 1 ? '' : 's'
-    })`;
+
+  const sliced = entries.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e.avgScore).map(({ rank, entry }) => {
+    const avgStr = entry.avgScore.toFixed(1);
+    return `${rank}. <@${entry.userId}> — avg score ${avgStr} over ${entry.gamesPlayed} game${entry.gamesPlayed === 1 ? '' : 's'}`;
   });
+}
+
+/**
+ * Immaculate Grid Score Calculation:
+ * - Lower rarity = better (rarity is the % of players who got your answers)
+ * - More correct guesses = better (9/9 is perfect)
+ * - Score = (100 - rarity) + (guesses × 2)
+ *   Example: rarity 5, 9/9 = 95 + 18 = 113 (excellent)
+ *   Example: rarity 15, 8/9 = 85 + 16 = 101 (very good)
+ *   Example: rarity 30, 9/9 = 70 + 18 = 88 (good)
+ */
+function calculateImmaculateScore(rarity, guesses, solved) {
+  if (!solved) return 0;
+  const r = typeof rarity === 'number' ? Math.max(0, Math.min(100, rarity)) : 50;
+  const g = typeof guesses === 'number' ? Math.max(0, Math.min(9, guesses)) : 0;
+  return (100 - r) + (g * 2);
 }
 
 function buildImmaculateDailyLeaderboard(perGrid, gridId, limit = 10) {
   const grid = (perGrid || {})[gridId];
   if (!grid) return [];
-  const submissions = Object.entries(grid.submissions || {}).map(
-    ([userId, stats]) => ({ userId, ...stats }),
-  );
-  // Lower rarity = better; tiebreak by fewer guesses
+
+  const submissions = Object.entries(grid.submissions || {}).map(([userId, stats]) => {
+    const rarity = typeof stats?.rarity === 'number' ? stats.rarity : null;
+    const guesses = typeof stats?.guesses === 'number' ? stats.guesses : null;
+    const solved = stats?.solved === true;
+    const score = calculateImmaculateScore(rarity, guesses, solved);
+    return { userId, rarity, guesses, solved, score };
+  });
+
   submissions.sort((a, b) => {
-    const ra = a.rarity ?? 999;
-    const rb = b.rarity ?? 999;
-    if (ra !== rb) return ra - rb;
-    const ga = a.guesses ?? 99;
-    const gb = b.guesses ?? 99;
-    return ga - gb;
+    if (b.score !== a.score) return b.score - a.score;
+    if ((a.rarity ?? 999) !== (b.rarity ?? 999)) return (a.rarity ?? 999) - (b.rarity ?? 999);
+    return (a.userId || '').localeCompare(b.userId || '');
   });
 
   const sliced = submissions.slice(0, Math.max(0, limit));
-  const getValue = (e) => `${e.rarity ?? 999}|${e.guesses ?? 99}`;
-  return assignRanks(sliced, getValue).map(({ rank, entry }) => {
-    return `${rank}. <@${entry.userId}> — rarity ${entry.rarity ?? 'n/a'}, guesses ${entry.guesses ?? 'n/a'}`;
+  return assignRanks(sliced, (e) => e.score).map(({ rank, entry }) => {
+    const rarityStr = entry.rarity != null ? entry.rarity.toFixed(1) : 'n/a';
+    const guessesStr = entry.guesses != null ? `${entry.guesses}/9` : 'n/a';
+    const scoreStr = entry.score.toFixed(0);
+    return `${rank}. <@${entry.userId}> — ${guessesStr} correct, rarity ${rarityStr} → score ${scoreStr}`;
   });
 }
 
 function buildImmaculateOverallLeaderboard(gameData, limit = 10) {
   if (!gameData || typeof gameData !== 'object') return [];
   const perGrid = gameData.perGrid || {};
-  const qualitiesByUser = {};
+  const userStats = {};
+
   Object.values(perGrid).forEach((grid) => {
     if (!grid || !grid.submissions) return;
     Object.entries(grid.submissions || {}).forEach(([userId, stats]) => {
-      if (!stats) return;
-      let q = 0;
-      if (stats.solved) {
-        const rarity = typeof stats.rarity === 'number' ? stats.rarity : 999;
-        const guesses = typeof stats.guesses === 'number' ? stats.guesses : 9;
-        const R = 1 / (1 + rarity / 10);
-        const G = 1 / (1 + 0.3 * (guesses - 1));
-        q = Math.max(0, Math.min(1, R * G));
-      }
-      if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
-      qualitiesByUser[userId].push(q);
+      if (!userStats[userId]) userStats[userId] = { totalScore: 0, gridsPlayed: 0, gridsSolved: 0 };
+      userStats[userId].gridsPlayed += 1;
+
+      const rarity = typeof stats?.rarity === 'number' ? stats.rarity : null;
+      const guesses = typeof stats?.guesses === 'number' ? stats.guesses : null;
+      const solved = stats?.solved === true;
+      if (solved) userStats[userId].gridsSolved += 1;
+
+      const score = calculateImmaculateScore(rarity, guesses, solved);
+      userStats[userId].totalScore += score;
     });
   });
-  const scores = computeVolumeAdjustedScores(qualitiesByUser, 10);
-  if (!scores.length) return [];
-  scores.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
+
+  const entries = Object.entries(userStats)
+    .filter(([, s]) => s.gridsPlayed > 0)
+    .map(([userId, s]) => ({
+      userId,
+      avgScore: s.totalScore / s.gridsPlayed,
+      gridsPlayed: s.gridsPlayed,
+      gridsSolved: s.gridsSolved,
+    }));
+
+  entries.sort((a, b) => {
+    if (b.avgScore !== a.avgScore) return b.avgScore - a.avgScore;
+    if (b.gridsSolved !== a.gridsSolved) return b.gridsSolved - a.gridsSolved;
     return (a.userId || '').localeCompare(b.userId || '');
   });
-  const sliced = scores.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e.score).map(({ rank, entry }) => {
-    const scoreStr = entry.score.toFixed(1);
-    const avgPct = (entry.avgQ * 100).toFixed(1);
-    return `${rank}. <@${entry.userId}> — score ${scoreStr} (avg rarity/guesses quality ${avgPct} over ${entry.count} grid${
-      entry.count === 1 ? '' : 's'
-    })`;
+
+  const sliced = entries.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e.avgScore).map(({ rank, entry }) => {
+    const avgStr = entry.avgScore.toFixed(1);
+    return `${rank}. <@${entry.userId}> — avg score ${avgStr} (${entry.gridsSolved}/${entry.gridsPlayed} solved)`;
   });
 }
 
@@ -1653,13 +1649,20 @@ const HELP_RESPONSE = [
   '*Leaderboards*',
   '- `@SAGBDailyPuzzles leaderboard wordle` — overall Wordle (most solved).',
   '- `@SAGBDailyPuzzles leaderboard sports connections` — today’s Sports Connections fastest times + overall solved.',
-  '- `@SAGBDailyPuzzles leaderboard statpad` — Statpad Baseball daily + season points.',
-  '- `@SAGBDailyPuzzles leaderboard statpad nfl` — Statpad NFL daily + season points.',
-  '- `@SAGBDailyPuzzles leaderboard statpad nba` — Statpad NBA daily + season points.',
-  '- `@SAGBDailyPuzzles leaderboard immaculate baseball` — Immaculate Baseball daily rarity + overall completions.',
-  '- `@SAGBDailyPuzzles leaderboard immaculate basketball` — Immaculate Men’s Basketball daily rarity + overall completions.',
-  '- `@SAGBDailyPuzzles leaderboard immaculate football` — Immaculate Football daily rarity + overall completions.',
-  '- `@SAGBDailyPuzzles leaderboard immaculate footy` — Immaculate Footy (soccer) daily rarity + overall completions.',
+  '- `@SAGBDailyPuzzles leaderboard statpad` — Statpad Baseball daily + overall avg.',
+  '- `@SAGBDailyPuzzles leaderboard statpad nfl` — Statpad NFL daily + overall avg.',
+  '- `@SAGBDailyPuzzles leaderboard statpad nba` — Statpad NBA daily + overall avg.',
+  '- `@SAGBDailyPuzzles leaderboard immaculate baseball` — Immaculate Baseball daily + overall avg.',
+  '- `@SAGBDailyPuzzles leaderboard immaculate basketball` — Immaculate Men’s Basketball daily + overall avg.',
+  '- `@SAGBDailyPuzzles leaderboard immaculate football` — Immaculate Football daily + overall avg.',
+  '- `@SAGBDailyPuzzles leaderboard immaculate footy` — Immaculate Footy (soccer) daily + overall avg.',
+  '',
+  '*How Scoring Works*',
+  '• *Wordle*: Avg stars (1 guess = 6★, 2 = 5★, ..., 6 = 1★)',
+  '• *Connections*: Avg solve time (faster = better)',
+  '• *Statpad*: Score = percentile − small penalty for extra guesses',
+  '  (5 guesses = 0 penalty, 6 = −1.5, 7 = −2.1, 8 = −2.6, etc.)',
+  '• *Immaculate*: Score = (100 − rarity) + (correct × 2)',
   '',
   '*Other*',
   '- `@SAGBDailyPuzzles post today` — manually post today’s puzzle + discussion threads.',
@@ -2273,12 +2276,17 @@ function runTests() {
   const connData = { perPuzzle: { 1: { submissions: { U1: { solved: true, timeSeconds: 90 } } } }, perUser: { U1: { solvedCount: 1 } } };
   ok(buildConnectionsDailyLeaderboard(connData, '1').length === 1, 'buildConnections daily one entry');
 
-  // ——— buildStatpadDailyLeaderboard / computeStatpadPoints / buildStatpadOverallPointsLeaderboard ———
+  // ——— buildStatpadDailyLeaderboard / buildStatpadOverallCompletionsLeaderboard ———
   ok(Array.isArray(buildStatpadDailyLeaderboard(null, '1', 'baseball')), 'buildStatpadDaily null');
-  const statpadPuzzle = { 1: { submissions: { U1: { percentile: 80 }, U2: { percentile: 90 } } } };
-  const pts = computeStatpadPoints(statpadPuzzle, 'baseball');
-  ok(pts && pts.U2 === 3 && pts.U1 === 2, 'computeStatpadPoints top 2 get 3 and 2 pts');
+  const statpadPuzzle = { 1: { submissions: { U1: { percentile: 80, guesses: 5 }, U2: { percentile: 90, guesses: 6 } } } };
+  const dailyLb = buildStatpadDailyLeaderboard(statpadPuzzle, '1', 'baseball');
+  ok(dailyLb.length === 2, 'buildStatpadDaily two entries');
   ok(buildStatpadOverallCompletionsLeaderboard(statpadPuzzle, 'baseball').length === 2, 'buildStatpadOverallCompletions two entries with scores');
+  
+  // ——— calculateStatpadScore diminishing penalty test ———
+  ok(calculateStatpadScore(90, 5) === 90, 'Statpad: 5 guesses = no penalty');
+  ok(Math.abs(calculateStatpadScore(90, 6) - 88.5) < 0.1, 'Statpad: 6 guesses = 1.5 penalty');
+  ok(Math.abs(calculateStatpadScore(90, 9) - 87.0) < 0.1, 'Statpad: 9 guesses = 3.0 penalty');
 
   // ——— buildImmaculateDailyLeaderboard / buildImmaculateOverallLeaderboard ———
   ok(Array.isArray(buildImmaculateDailyLeaderboard(null, '1')), 'buildImmaculate daily null');
@@ -2303,10 +2311,10 @@ function runTests() {
   const twoRanked = assignRanks(twoWay, (e) => e.v);
   ok(twoRanked[0].rank === 1 && twoRanked[1].rank === 1, 'assignRanks two-way tie both rank 1');
 
-  // ——— buildStatpadDailyLeaderboard sorts by percentile desc ———
-  const statpadSubs = { U1: { percentile: 50 }, U2: { percentile: 90 }, U3: { percentile: 90 } };
+  // ——— buildStatpadDailyLeaderboard sorts by score (percentile - penalty) desc ———
+  const statpadSubs = { U1: { percentile: 50, guesses: 5 }, U2: { percentile: 90, guesses: 5 }, U3: { percentile: 90, guesses: 7 } };
   const dailyLines = buildStatpadDailyLeaderboard({ 1: { submissions: statpadSubs } }, '1', 'football');
-  ok(dailyLines.length === 3 && dailyLines[0].includes('90%') && dailyLines[2].includes('50%'), 'buildStatpadDailyLeaderboard sorted by percentile');
+  ok(dailyLines.length === 3 && dailyLines[0].includes('90.0%') && dailyLines[2].includes('50.0%'), 'buildStatpadDailyLeaderboard sorted by score');
 
   console.log(`Tests: ${passed} passed, ${failed} failed`);
   if (failed > 0) throw new Error(`${failed} tests failed`);
