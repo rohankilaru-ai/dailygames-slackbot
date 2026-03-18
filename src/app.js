@@ -5,6 +5,23 @@ const { DateTime } = require('luxon');
 const fs = require('fs');
 const path = require('path');
 
+process.on('uncaughtException', (err) => {
+  if (err?.message && err.message.includes('server explicit disconnect')) {
+    console.warn('Ignoring Slack Socket Mode "server explicit disconnect" (Slack will reconnect).');
+    return;
+  }
+  console.error('Uncaught exception:', err?.message || err);
+});
+
+process.on('unhandledRejection', (reason) => {
+  const msg = reason && reason.message ? reason.message : String(reason);
+  if (msg.includes && msg.includes('server explicit disconnect')) {
+    console.warn('Ignoring Slack Socket Mode "server explicit disconnect" (unhandledRejection).');
+    return;
+  }
+  console.error('Unhandled rejection:', msg);
+});
+
 const app = new App({
   token: process.env.SLACK_BOT_TOKEN,
   signingSecret: process.env.SLACK_SIGNING_SECRET,
@@ -24,58 +41,12 @@ function getDailyChannelIdsFromEnv() {
 }
 const DAILY_GAMES_CHANNEL_IDS = getDailyChannelIdsFromEnv();
 
-/** Puzzle numbers from time (Pacific): d = today - startDay, then today's id = id_0 + d. Set PUZZLE_START_DAY in Railway (e.g. YYYY-MM-DD) to re-anchor without code change; if unset, uses default below. Each new day d updates so puzzle numbers update automatically. */
-function getPuzzleStartDay() {
-  const raw = process.env.PUZZLE_START_DAY;
-  if (raw != null && String(raw).trim()) return String(raw).trim();
-  return '2026-03-07';
-}
-
-const WORDLE_PUZZLE_0 = 1722;
-const CONNECTIONS_PUZZLE_0 = 530;
-const STATPAD_BASEBALL_GAME_0 = 25;
-const STATPAD_NFL_GAME_0 = 8;
-const IMMACULATE_FOOTY_GRID_0 = 934;
-const IMMACULATE_BASEBALL_GRID_0 = 1070;
-const IMMACULATE_BASKETBALL_GRID_0 = 957;
-const IMMACULATE_FOOTBALL_GRID_0 = 962;
-
-function getDaysSinceStart() {
-  try {
-    const startDay = getPuzzleStartDay();
-    const start = DateTime.fromISO(startDay, { zone: 'America/Los_Angeles' }).startOf('day');
-    const today = DateTime.now().setZone('America/Los_Angeles').startOf('day');
-    return Math.floor(today.diff(start, 'days').days);
-  } catch (_) {
-    return 0;
-  }
-}
-
-function getWordlePuzzleIdToday() {
-  return String(WORDLE_PUZZLE_0 + getDaysSinceStart());
-}
-
-function getConnectionsPuzzleIdToday() {
-  return String(CONNECTIONS_PUZZLE_0 + getDaysSinceStart());
-}
-
-function getStatpadGameIdsToday() {
-  const d = getDaysSinceStart();
-  return {
-    baseball: String(STATPAD_BASEBALL_GAME_0 + d),
-    football: String(STATPAD_NFL_GAME_0 + d),
-  };
-}
-
-function getImmaculateGridIdsToday() {
-  const d = getDaysSinceStart();
-  return {
-    baseball: String(IMMACULATE_BASEBALL_GRID_0 + d),
-    basketball: String(IMMACULATE_BASKETBALL_GRID_0 + d),
-    football: String(IMMACULATE_FOOTBALL_GRID_0 + d),
-    footy: String(IMMACULATE_FOOTY_GRID_0 + d),
-  };
-}
+const {
+  getWordlePuzzleIdToday,
+  getConnectionsPuzzleIdToday,
+  getStatpadGameIdsToday,
+  getImmaculateGridIdsToday,
+} = require('./puzzleDates');
 
 /** Safety: return { allowed: false, message } if parsed puzzle/grid is not today's (prevents past puzzles passed as today). */
 function ensurePuzzleIsFromToday(parsed) {
@@ -209,13 +180,79 @@ function saveData(payload) {
 }
 
 let data = loadData();
+
+/** One-time: remove mistaken Statpad Football game #25 entries (baseball was logged as football). */
+function removeStatpadFootballPuzzle25(payload) {
+  if (!payload || !payload.channels) return false;
+  let changed = false;
+  Object.keys(payload.channels).forEach((channelId) => {
+    const ch = payload.channels[channelId];
+    if (!ch?.statpadFootball?.perPuzzle) return;
+    const puzzle25 = ch.statpadFootball.perPuzzle['25'];
+    if (!puzzle25?.submissions) return;
+    const userIds = Object.keys(puzzle25.submissions);
+    userIds.forEach((userId) => {
+      delete puzzle25.submissions[userId];
+      changed = true;
+      if (ch.statpadFootball.perUser?.[userId]) {
+        delete ch.statpadFootball.perUser[userId].lastSubmissionDate;
+      }
+    });
+    if (Object.keys(puzzle25.submissions).length === 0) {
+      delete ch.statpadFootball.perPuzzle['25'];
+    }
+  });
+  return changed;
+}
+
+/** One-time: fix Kian's Statpad Baseball #36 entry (percentile was 0, should be 70.9). */
+function fixKianStatpadBaseball36(payload) {
+  if (!payload || !payload.channels) return false;
+  const KIAN_USER_ID = 'U05SYSNPJ1E';
+  const PUZZLE_ID = '36';
+  const CORRECT_PERCENTILE = 70.9;
+  const CORRECT_GUESSES = 7;
+  
+  let changed = false;
+  Object.keys(payload.channels).forEach((channelId) => {
+    const ch = payload.channels[channelId];
+    const puzzle36 = ch?.statpadBaseball?.perPuzzle?.[PUZZLE_ID];
+    if (!puzzle36?.submissions?.[KIAN_USER_ID]) return;
+    
+    const sub = puzzle36.submissions[KIAN_USER_ID];
+    if (sub.percentile !== CORRECT_PERCENTILE || sub.guesses !== CORRECT_GUESSES) {
+      puzzle36.submissions[KIAN_USER_ID] = {
+        ...sub,
+        percentile: CORRECT_PERCENTILE,
+        guesses: CORRECT_GUESSES,
+      };
+      changed = true;
+    }
+  });
+  return changed;
+}
+
 try {
+  if (removeStatpadFootballPuzzle25(data)) {
+    saveData(data);
+    console.log('Migrated: removed mistaken Statpad Football #25 entries.');
+  }
+  if (fixKianStatpadBaseball36(data)) {
+    saveData(data);
+    console.log('Migrated: fixed Kian Statpad Baseball #36 (percentile 0 -> 70.9).');
+  }
   if (data.channels && data.dailyChannels && !data.dailyChannels.length && DAILY_GAMES_CHANNEL_IDS.length) {
     DAILY_GAMES_CHANNEL_IDS.forEach((channelId) => {
       if (!data.channels[channelId]) data.channels[channelId] = emptyChannelData();
       if (!data.dailyChannels.includes(channelId)) data.dailyChannels.push(channelId);
     });
     saveData(data);
+  }
+  if (process.env.PUZZLE_FALLBACK_DATE) {
+    console.warn(
+      `Puzzle date is pinned to PUZZLE_FALLBACK_DATE=${process.env.PUZZLE_FALLBACK_DATE}. ` +
+      'Clear this variable in Railway to use the real current date so Statpad/Connections/Immaculate accept today\'s puzzles.',
+    );
   }
 } catch (err) {
   console.error('Startup init failed:', err?.message || err);
@@ -262,6 +299,34 @@ async function sendEphemeral(client, event, text) {
  * Reply in-thread or as ephemeral. In the else branch we must call sendEphemeral
  * only — never call replyToUser from here (would cause infinite recursion).
  */
+/** Replace <@USER_ID> with display names so leaderboards don't ping. */
+async function replaceMentionPingsWithNames(client, text) {
+  if (!client || !text || typeof text !== 'string') return text;
+  const ids = [...text.matchAll(/<@(U[A-Z0-9]+)>/g)].map((m) => m[1]);
+  if (!ids.length) return text;
+  const uniq = [...new Set(ids)];
+  const nameMap = {};
+  await Promise.all(
+    uniq.map(async (userId) => {
+      try {
+        const r = await client.users.info({ user: userId });
+        const u = r?.user;
+        const name = u?.profile?.display_name || u?.real_name || u?.name || 'User';
+        nameMap[userId] = name;
+      } catch (_) {
+        nameMap[userId] = 'User';
+      }
+    }),
+  );
+  return text.replace(/<@(U[A-Z0-9]+)>/g, (_, id) => nameMap[id] ?? 'User');
+}
+
+/** Same as replyToUser but replaces <@USER_ID> with display names so leaderboards don't ping. */
+async function replyToUserLeaderboard(client, event, text) {
+  const noPing = await replaceMentionPingsWithNames(client, text);
+  await replyToUser(client, event, noPing);
+}
+
 async function replyToUser(client, event, text) {
   if (!event || !event.channel || !event.user) return;
   const msg = (text != null && String(text).trim()) ? String(text).trim() : ' ';
@@ -355,7 +420,7 @@ function parseGameResult(text) {
     } else {
       return null;
     }
-    const timeMatch = text.match(/Time:\s*(\d+):(\d{2})(?::(\d{2}))?/i);
+    const timeMatch = text.match(/^Time:\s*(\d+):(\d{2})(?::(\d{2}))?/im);
     let timeSeconds = null;
     let hasTimer = false;
     if (timeMatch) {
@@ -389,6 +454,8 @@ function parseGameResult(text) {
     const puzzleId = puzzleMatch ? puzzleMatch[1] : null;
     const percentileMatch = text.match(/Percentile:\s*([\d.]+)\s*%?/i);
     const percentile = percentileMatch ? parseFloat(percentileMatch[1]) : null;
+    const guessesMatch = text.match(/Guesses:\s*(\d+)/i);
+    const guesses = guessesMatch ? parseInt(guessesMatch[1], 10) : null;
     const gameIds = getStatpadGameIdsToday();
     const hasBaseballEmoji = /⚾|:baseball:/i.test(text);
     const hasFootballEmoji = /🏈|:football:/i.test(text);
@@ -400,14 +467,20 @@ function parseGameResult(text) {
       if (preferBaseball) {
         if (/Average Score:/i.test(text)) {
           const avgMatch = text.match(/Average Score:\s*([.\d]+)[\s\S]*?BA/i);
-          return { game: 'statpadBaseball', puzzleId, avg: avgMatch ? parseFloat(avgMatch[1]) : null, percentile };
+          return {
+            game: 'statpadBaseball',
+            puzzleId,
+            avg: avgMatch ? parseFloat(avgMatch[1]) : null,
+            percentile,
+            guesses,
+          };
         }
-        return { game: 'statpadBaseball', puzzleId, avg: null, percentile };
+        return { game: 'statpadBaseball', puzzleId, avg: null, percentile, guesses };
       }
       if (preferFootball) {
         const totalMatch = text.match(/Total Score:\s*(\d+)/i);
         const totalScore = totalMatch ? parseInt(totalMatch[1], 10) : null;
-        return { game: 'statpadFootball', puzzleId, totalScore, percentile };
+        return { game: 'statpadFootball', puzzleId, totalScore, percentile, guesses };
       }
       return null;
     };
@@ -438,24 +511,24 @@ function parseGameResult(text) {
     if (/Average Score:/i.test(text)) {
       const avgMatch = text.match(/Average Score:\s*([.\d]+)[\s\S]*?BA/i);
       const avg = avgMatch ? parseFloat(avgMatch[1]) : null;
-      return { game: 'statpadBaseball', puzzleId, avg, percentile };
+      return { game: 'statpadBaseball', puzzleId, avg, percentile, guesses };
     }
 
     if (hasTotalScore) {
       const totalMatch = text.match(/Total Score:\s*(\d+)/i);
       const totalScore = totalMatch ? parseInt(totalMatch[1], 10) : null;
       if (hasBaseballHint) {
-        return { game: 'statpadBaseball', puzzleId, avg: null, percentile };
+        return { game: 'statpadBaseball', puzzleId, avg: null, percentile, guesses };
       }
       if (hasNFLHint) {
-        return { game: 'statpadFootball', puzzleId, totalScore, percentile };
+        return { game: 'statpadFootball', puzzleId, totalScore, percentile, guesses };
       }
-      return { game: 'statpadFootball', puzzleId, totalScore, percentile };
+      return { game: 'statpadFootball', puzzleId, totalScore, percentile, guesses };
     }
 
     if (puzzleId != null) {
-      if (hasNFLHint) return { game: 'statpadFootball', puzzleId, totalScore: null, percentile };
-      return { game: 'statpadBaseball', puzzleId, avg: null, percentile };
+      if (hasNFLHint) return { game: 'statpadFootball', puzzleId, totalScore: null, percentile, guesses };
+      return { game: 'statpadBaseball', puzzleId, avg: null, percentile, guesses };
     }
   }
 
@@ -576,7 +649,7 @@ function recordConnectionsResult(channelId, userId, info) {
 }
 
 function recordStatpadBaseballResult(channelId, userId, info) {
-  const { puzzleId, avg, percentile } = info;
+  const { puzzleId, avg, percentile, guesses } = info;
   if (!puzzleId) return { error: 'NO_PUZZLE' };
   const ch = getChannelData(channelId);
   if (!ch) return { error: 'NO_CHANNEL' };
@@ -593,7 +666,7 @@ function recordStatpadBaseballResult(channelId, userId, info) {
     return { alreadySubmitted: true };
   }
 
-  perPuzzle.submissions[userId] = { avg, percentile };
+  perPuzzle.submissions[userId] = { avg, percentile, guesses: guesses || null };
   ch.statpadBaseball.perPuzzle[puzzleId] = perPuzzle;
   perUser.lastSubmissionDate = today;
   ch.statpadBaseball.perUser[userId] = perUser;
@@ -603,7 +676,7 @@ function recordStatpadBaseballResult(channelId, userId, info) {
 }
 
 function recordStatpadFootballResult(channelId, userId, info) {
-  const { puzzleId, totalScore, percentile } = info;
+  const { puzzleId, totalScore, percentile, guesses } = info;
   if (!puzzleId) return { error: 'NO_PUZZLE' };
   const ch = getChannelData(channelId);
   if (!ch) return { error: 'NO_CHANNEL' };
@@ -620,7 +693,7 @@ function recordStatpadFootballResult(channelId, userId, info) {
     return { alreadySubmitted: true };
   }
 
-  perPuzzle.submissions[userId] = { totalScore, percentile };
+  perPuzzle.submissions[userId] = { totalScore, percentile, guesses: guesses || null };
   ch.statpadFootball.perPuzzle[puzzleId] = perPuzzle;
   perUser.lastSubmissionDate = today;
   ch.statpadFootball.perUser[userId] = perUser;
@@ -756,13 +829,56 @@ function assignRanks(sortedEntries, getValue) {
   return result;
 }
 
+function computeVolumeAdjustedScores(qualitiesByUser, N0 = 10) {
+  const scores = [];
+  Object.entries(qualitiesByUser || {}).forEach(([userId, arr]) => {
+    if (!Array.isArray(arr) || !arr.length) return;
+    const n = arr.length;
+    const sum = arr.reduce((a, b) => a + b, 0);
+    const avgQ = sum / n;
+    const volumeFactor = 0.3 + 0.7 * Math.min(1, n / N0);
+    const score = avgQ * volumeFactor * 100;
+    scores.push({ userId, score, avgQ, count: n });
+  });
+  return scores;
+}
+
 function buildWordleOverallLeaderboard(wordleData, limit = 10) {
-  if (!wordleData || !wordleData.perUser) return [];
-  const entries = Object.entries(wordleData.perUser);
-  entries.sort((a, b) => (b[1]?.solvedCount ?? 0) - (a[1]?.solvedCount ?? 0));
-  const sliced = entries.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e[1]?.solvedCount ?? 0).map(({ rank, entry: [userId, stats] }) => {
-    return `${rank}. <@${userId}> — ${stats?.solvedCount ?? 0} solved`;
+  if (!wordleData) return [];
+  const qualitiesByUser = {};
+  const perPuzzle = wordleData.perPuzzle || {};
+  Object.values(perPuzzle).forEach((puzzle) => {
+    if (!puzzle || !puzzle.submissions) return;
+    Object.entries(puzzle.submissions).forEach(([userId, stats]) => {
+      if (!stats || stats.solved !== true) {
+        // Treat unsolved as quality 0 but still a played game.
+        if (stats && stats.solved === false) {
+          if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
+          qualitiesByUser[userId].push(0);
+        }
+        return;
+      }
+      const attempts = stats.attempts;
+      if (!Number.isFinite(attempts)) return;
+      const q = (7 - attempts) / 6;
+      const clamped = Math.max(0, Math.min(1, q));
+      if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
+      qualitiesByUser[userId].push(clamped);
+    });
+  });
+  const scores = computeVolumeAdjustedScores(qualitiesByUser, 10);
+  if (!scores.length) return [];
+  scores.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (a.userId || '').localeCompare(b.userId || '');
+  });
+  const sliced = scores.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e.score).map(({ rank, entry }) => {
+    const scoreStr = entry.score.toFixed(1);
+    const avgPct = (entry.avgQ * 100).toFixed(1);
+    return `${rank}. <@${entry.userId}> — score ${scoreStr} (avg quality ${avgPct} over ${entry.count} game${
+      entry.count === 1 ? '' : 's'
+    })`;
   });
 }
 
@@ -799,12 +915,48 @@ function buildConnectionsDailyLeaderboard(connectionsData, puzzleId, limit = 10)
 }
 
 function buildConnectionsOverallSolvedLeaderboard(connectionsData, limit = 10) {
-  if (!connectionsData || !connectionsData.perUser) return [];
-  const entries = Object.entries(connectionsData.perUser);
-  entries.sort((a, b) => (b[1]?.solvedCount ?? 0) - (a[1]?.solvedCount ?? 0));
-  const sliced = entries.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e[1]?.solvedCount ?? 0).map(({ rank, entry: [userId, stats] }) => {
-    return `${rank}. <@${userId}> — ${stats?.solvedCount ?? 0} solved`;
+  if (!connectionsData || !connectionsData.perPuzzle) return [];
+  const qualitiesByUser = {};
+  const puzzles = connectionsData.perPuzzle || {};
+  Object.keys(puzzles).forEach((puzzleId) => {
+    const puzzle = puzzles[puzzleId];
+    if (!puzzle || !puzzle.submissions) return;
+    const entries = Object.entries(puzzle.submissions).filter(
+      ([, s]) => s && s.solved && s.timeSeconds != null,
+    );
+    if (!entries.length) return;
+    entries.sort((a, b) => (a[1].timeSeconds ?? 0) - (b[1].timeSeconds ?? 0));
+    const N = entries.length;
+    entries.forEach(([userId, stats], index) => {
+      const r = index + 1;
+      let q = 1;
+      if (N > 1) {
+        q = (N - r) / (N - 1);
+      }
+      if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
+      qualitiesByUser[userId].push(q);
+    });
+    // Count fails (no timeSeconds or solved=false) as played with quality 0
+    Object.entries(puzzle.submissions || {}).forEach(([userId, stats]) => {
+      if (!stats || !stats.solved || stats.timeSeconds == null) {
+        if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
+        qualitiesByUser[userId].push(0);
+      }
+    });
+  });
+  const scores = computeVolumeAdjustedScores(qualitiesByUser, 10);
+  if (!scores.length) return [];
+  scores.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (a.userId || '').localeCompare(b.userId || '');
+  });
+  const sliced = scores.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e.score).map(({ rank, entry }) => {
+    const scoreStr = entry.score.toFixed(1);
+    const avgPct = (entry.avgQ * 100).toFixed(1);
+    return `${rank}. <@${entry.userId}> — score ${scoreStr} (avg quality ${avgPct} over ${entry.count} game${
+      entry.count === 1 ? '' : 's'
+    })`;
   });
 }
 
@@ -862,10 +1014,29 @@ function buildStatpadDailyLeaderboard(perPuzzle, puzzleId, type, limit = 10) {
   const puzzle = (perPuzzle || {})[puzzleId];
   if (!puzzle) return [];
   const submissions = Object.entries(puzzle.submissions || {}).map(
-    ([userId, stats]) => ({ userId, ...stats }),
+    ([userId, stats]) => {
+      const pct =
+        typeof stats?.percentile === 'number'
+          ? Math.max(0, Math.min(100, stats.percentile))
+          : null;
+      const guesses = Number.isFinite(stats?.guesses) ? stats.guesses : null;
+      let quality = 0;
+      if (pct != null) {
+        let g = 1;
+        if (guesses != null && guesses >= 5) {
+          const over = guesses - 5;
+          g = 1 / (1 + 0.2 * over);
+        }
+        quality = (pct / 100) * g;
+      }
+      return { userId, ...stats, percentile: pct, guesses, quality };
+    },
   );
-  // Rank by percentile only (stats like TDs, runs, yards vary by puzzle)
+  // Rank by percentile + guesses (stats like TDs, runs, yards vary by puzzle)
   submissions.sort((a, b) => {
+    const qa = a.quality ?? 0;
+    const qb = b.quality ?? 0;
+    if (qb !== qa) return qb - qa;
     const pa = a.percentile ?? 0;
     const pb = b.percentile ?? 0;
     if (pb !== pa) return pb - pa;
@@ -873,28 +1044,49 @@ function buildStatpadDailyLeaderboard(perPuzzle, puzzleId, type, limit = 10) {
   });
 
   const sliced = submissions.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e.percentile ?? 0).map(({ rank, entry }) => {
-    const pct = entry.percentile ?? 'n/a';
-    return `${rank}. <@${entry.userId}> — ${pct}%`;
+  return assignRanks(sliced, (e) => e.quality ?? 0).map(({ rank, entry }) => {
+    const pctStr = entry.percentile != null ? `${entry.percentile}%` : 'n/a';
+    const gStr = entry.guesses != null ? `${entry.guesses} guesses` : 'guesses n/a';
+    return `${rank}. <@${entry.userId}> — ${pctStr} (${gStr})`;
   });
 }
 
 /** Statpad overall: most puzzles completed (same value consistency as Immaculate overall). */
 function buildStatpadOverallCompletionsLeaderboard(perPuzzle, type, limit = 10) {
   const puzzles = perPuzzle || {};
-  const userCounts = {};
+  const qualitiesByUser = {};
   Object.keys(puzzles).forEach((puzzleId) => {
     const puzzle = puzzles[puzzleId];
     if (!puzzle || typeof puzzle.submissions !== 'object') return;
-    Object.keys(puzzle.submissions || {}).forEach((userId) => {
-      userCounts[userId] = (userCounts[userId] || 0) + 1;
+    Object.entries(puzzle.submissions || {}).forEach(([userId, stats]) => {
+      const pct = typeof stats?.percentile === 'number' ? Math.max(0, Math.min(100, stats.percentile)) : null;
+      let q = 0;
+      if (pct != null) {
+        const base = pct / 100;
+        let g = 1;
+        if (Number.isFinite(stats?.guesses) && stats.guesses >= 5) {
+          const over = stats.guesses - 5;
+          g = 1 / (1 + 0.2 * over);
+        }
+        q = Math.max(0, Math.min(1, base * g));
+      }
+      if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
+      qualitiesByUser[userId].push(q);
     });
   });
-  const entries = Object.entries(userCounts);
-  entries.sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0));
-  const sliced = entries.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e[1] ?? 0).map(({ rank, entry: [userId, count] }) => {
-    return `${rank}. <@${userId}> — ${count ?? 0} completed`;
+  const scores = computeVolumeAdjustedScores(qualitiesByUser, 10);
+  if (!scores.length) return [];
+  scores.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (a.userId || '').localeCompare(b.userId || '');
+  });
+  const sliced = scores.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e.score).map(({ rank, entry }) => {
+    const scoreStr = entry.score.toFixed(1);
+    const avgPct = (entry.avgQ * 100).toFixed(1);
+    return `${rank}. <@${entry.userId}> — score ${scoreStr} (avg percentile ${avgPct} over ${entry.count} game${
+      entry.count === 1 ? '' : 's'
+    })`;
   });
 }
 
@@ -921,13 +1113,39 @@ function buildImmaculateDailyLeaderboard(perGrid, gridId, limit = 10) {
   });
 }
 
-function buildImmaculateOverallLeaderboard(perUser, limit = 10) {
-  if (!perUser || typeof perUser !== 'object') return [];
-  const entries = Object.entries(perUser);
-  entries.sort((a, b) => (b[1]?.solvedCount ?? 0) - (a[1]?.solvedCount ?? 0));
-  const sliced = entries.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e[1]?.solvedCount ?? 0).map(({ rank, entry: [userId, stats] }) => {
-    return `${rank}. <@${userId}> — ${stats?.solvedCount ?? 0} completed`;
+function buildImmaculateOverallLeaderboard(gameData, limit = 10) {
+  if (!gameData || typeof gameData !== 'object') return [];
+  const perGrid = gameData.perGrid || {};
+  const qualitiesByUser = {};
+  Object.values(perGrid).forEach((grid) => {
+    if (!grid || !grid.submissions) return;
+    Object.entries(grid.submissions || {}).forEach(([userId, stats]) => {
+      if (!stats) return;
+      let q = 0;
+      if (stats.solved) {
+        const rarity = typeof stats.rarity === 'number' ? stats.rarity : 999;
+        const guesses = typeof stats.guesses === 'number' ? stats.guesses : 9;
+        const R = 1 / (1 + rarity / 10);
+        const G = 1 / (1 + 0.3 * (guesses - 1));
+        q = Math.max(0, Math.min(1, R * G));
+      }
+      if (!qualitiesByUser[userId]) qualitiesByUser[userId] = [];
+      qualitiesByUser[userId].push(q);
+    });
+  });
+  const scores = computeVolumeAdjustedScores(qualitiesByUser, 10);
+  if (!scores.length) return [];
+  scores.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return (a.userId || '').localeCompare(b.userId || '');
+  });
+  const sliced = scores.slice(0, Math.max(0, limit));
+  return assignRanks(sliced, (e) => e.score).map(({ rank, entry }) => {
+    const scoreStr = entry.score.toFixed(1);
+    const avgPct = (entry.avgQ * 100).toFixed(1);
+    return `${rank}. <@${entry.userId}> — score ${scoreStr} (avg rarity/guesses quality ${avgPct} over ${entry.count} grid${
+      entry.count === 1 ? '' : 's'
+    })`;
   });
 }
 
@@ -1116,7 +1334,7 @@ async function handleLeaderboardQuery(text, event, client) {
       await replyToUser(client, event, 'No Wordle results recorded yet in this channel.');
       return;
     }
-    await replyToUser(
+    await replyToUserLeaderboard(
       client,
       event,
       '*Wordle overall leaderboard (most solved; ties = same rank):*\n' + overall.join('\n'),
@@ -1148,7 +1366,7 @@ async function handleLeaderboardQuery(text, event, client) {
       textOut = 'No Sports Connections results recorded yet in this channel.';
     }
 
-    await replyToUser(client, event, textOut);
+    await replyToUserLeaderboard(client, event, textOut);
     return;
   }
 
@@ -1158,9 +1376,7 @@ async function handleLeaderboardQuery(text, event, client) {
     const daily = latestId
       ? buildImmaculateDailyLeaderboard(perGrid, latestId)
       : [];
-    const overall = buildImmaculateOverallLeaderboard(
-      ch.immaculateBaseball && ch.immaculateBaseball.perUser,
-    );
+    const overall = buildImmaculateOverallLeaderboard(ch.immaculateBaseball || {});
 
     let textOut = '';
     if (latestId && daily.length) {
@@ -1170,13 +1386,13 @@ async function handleLeaderboardQuery(text, event, client) {
     }
     if (overall.length) {
       textOut +=
-        '*Immaculate Baseball overall leaderboard (most grids completed; ties = same rank):*\n' +
+        '*Immaculate Baseball overall leaderboard (quality + volume score; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
       textOut = 'No Immaculate Baseball results recorded yet in this channel.';
     }
-    await replyToUser(client, event, textOut);
+    await replyToUserLeaderboard(client, event, textOut);
     return;
   }
 
@@ -1189,9 +1405,7 @@ async function handleLeaderboardQuery(text, event, client) {
     const daily = latestId
       ? buildImmaculateDailyLeaderboard(perGrid, latestId)
       : [];
-    const overall = buildImmaculateOverallLeaderboard(
-      ch.immaculateBasketball && ch.immaculateBasketball.perUser,
-    );
+    const overall = buildImmaculateOverallLeaderboard(ch.immaculateBasketball || {});
 
     let textOut = '';
     if (latestId && daily.length) {
@@ -1201,13 +1415,13 @@ async function handleLeaderboardQuery(text, event, client) {
     }
     if (overall.length) {
       textOut +=
-        '*Immaculate Men’s Basketball overall leaderboard (most grids completed; ties = same rank):*\n' +
+        '*Immaculate Men’s Basketball overall leaderboard (quality + volume score; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
       textOut = 'No Immaculate Men’s Basketball results recorded yet.';
     }
-    await replyToUser(client, event, textOut);
+    await replyToUserLeaderboard(client, event, textOut);
     return;
   }
 
@@ -1220,9 +1434,7 @@ async function handleLeaderboardQuery(text, event, client) {
     const daily = latestId
       ? buildImmaculateDailyLeaderboard(perGrid, latestId)
       : [];
-    const overall = buildImmaculateOverallLeaderboard(
-      ch.immaculateFootball && ch.immaculateFootball.perUser,
-    );
+    const overall = buildImmaculateOverallLeaderboard(ch.immaculateFootball || {});
 
     let textOut = '';
     if (latestId && daily.length) {
@@ -1232,13 +1444,13 @@ async function handleLeaderboardQuery(text, event, client) {
     }
     if (overall.length) {
       textOut +=
-        '*Immaculate Football overall leaderboard (most grids completed; ties = same rank):*\n' +
+        '*Immaculate Football overall leaderboard (quality + volume score; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
       textOut = 'No Immaculate Football results recorded yet in this channel.';
     }
-    await replyToUser(client, event, textOut);
+    await replyToUserLeaderboard(client, event, textOut);
     return;
   }
 
@@ -1251,9 +1463,7 @@ async function handleLeaderboardQuery(text, event, client) {
     const daily = latestId
       ? buildImmaculateDailyLeaderboard(perGrid, latestId)
       : [];
-    const overall = buildImmaculateOverallLeaderboard(
-      ch.immaculateFooty && ch.immaculateFooty.perUser,
-    );
+    const overall = buildImmaculateOverallLeaderboard(ch.immaculateFooty || {});
 
     let textOut = '';
     if (latestId && daily.length) {
@@ -1263,23 +1473,24 @@ async function handleLeaderboardQuery(text, event, client) {
     }
     if (overall.length) {
       textOut +=
-        '*Immaculate Footy overall leaderboard (most grids completed; ties = same rank):*\n' +
+        '*Immaculate Footy overall leaderboard (quality + volume score; ties = same rank):*\n' +
         overall.join('\n');
     }
     if (!textOut) {
       textOut = 'No Immaculate Footy results recorded yet in this channel.';
     }
-    await replyToUser(client, event, textOut);
+    await replyToUserLeaderboard(client, event, textOut);
     return;
   }
 
-  const statpadNote = '_Ranked by percentile only (stats like TDs/runs vary by puzzle). Ties show the same rank._';
+  const statpadNote =
+    '_Ranked by percentile + guesses (5 guesses = baseline; more guesses slightly reduce score; stats like TDs/runs vary by puzzle). Ties show the same rank._';
 
   if (lower.includes('statpad') && lower.includes('nfl')) {
     const perPuzzle = (ch.statpadFootball && ch.statpadFootball.perPuzzle) || {};
-    const latestId = getLatestPuzzleId(perPuzzle);
-    const daily = latestId
-      ? buildStatpadDailyLeaderboard(perPuzzle, latestId, 'football')
+    const todayId = getStatpadGameIdsToday().football;
+    const daily = todayId
+      ? buildStatpadDailyLeaderboard(perPuzzle, todayId, 'football')
       : [];
     const overall = buildStatpadOverallCompletionsLeaderboard(
       perPuzzle,
@@ -1287,10 +1498,12 @@ async function handleLeaderboardQuery(text, event, client) {
     );
 
     let textOut = '';
-    if (latestId && daily.length) {
-      textOut += `*Statpad NFL daily leaderboard (game #${latestId}):*\n${statpadNote}\n${daily.join(
+    if (todayId && daily.length) {
+      textOut += `*Statpad NFL daily leaderboard (game #${todayId}):*\n${statpadNote}\n${daily.join(
         '\n',
       )}\n\n`;
+    } else if (todayId && !daily.length) {
+      textOut += `*Statpad NFL daily leaderboard (game #${todayId}):*\n${statpadNote}\nNo submissions for today's game yet.\n\n`;
     }
     if (overall.length) {
       textOut +=
@@ -1300,15 +1513,15 @@ async function handleLeaderboardQuery(text, event, client) {
     if (!textOut) {
       textOut = 'No Statpad NFL results recorded yet in this channel.';
     }
-    await replyToUser(client, event, textOut);
+    await replyToUserLeaderboard(client, event, textOut);
     return;
   }
 
   if (lower.includes('statpad')) {
     const perPuzzle = (ch.statpadBaseball && ch.statpadBaseball.perPuzzle) || {};
-    const latestId = getLatestPuzzleId(perPuzzle);
-    const daily = latestId
-      ? buildStatpadDailyLeaderboard(perPuzzle, latestId, 'baseball')
+    const todayId = getStatpadGameIdsToday().baseball;
+    const daily = todayId
+      ? buildStatpadDailyLeaderboard(perPuzzle, todayId, 'baseball')
       : [];
     const overall = buildStatpadOverallCompletionsLeaderboard(
       perPuzzle,
@@ -1316,10 +1529,12 @@ async function handleLeaderboardQuery(text, event, client) {
     );
 
     let textOut = '';
-    if (latestId && daily.length) {
-      textOut += `*Statpad Baseball daily leaderboard (game #${latestId}):*\n${statpadNote}\n${daily.join(
+    if (todayId && daily.length) {
+      textOut += `*Statpad Baseball daily leaderboard (game #${todayId}):*\n${statpadNote}\n${daily.join(
         '\n',
       )}\n\n`;
+    } else if (todayId && !daily.length) {
+      textOut += `*Statpad Baseball daily leaderboard (game #${todayId}):*\n${statpadNote}\nNo submissions for today's game yet.\n\n`;
     }
     if (overall.length) {
       textOut +=
@@ -1329,7 +1544,7 @@ async function handleLeaderboardQuery(text, event, client) {
     if (!textOut) {
       textOut = 'No Statpad Baseball results recorded yet in this channel.';
     }
-    await replyToUser(client, event, textOut);
+    await replyToUserLeaderboard(client, event, textOut);
     return;
   }
 
@@ -1874,7 +2089,7 @@ function runTests() {
   const sfEmoji = parseGameResult(':football::gem: StatpadGame #8 :football::gem:\nPercentile: 50%');
   ok(sfEmoji && sfEmoji.game === 'statpadFootball' && sfEmoji.puzzleId === '8', 'parseGameResult Statpad NFL (football emoji)');
   const statpadIds = getStatpadGameIdsToday();
-  ok(statpadIds.baseball != null && statpadIds.football != null && parseInt(statpadIds.baseball, 10) - parseInt(statpadIds.football, 10) === STATPAD_BASEBALL_GAME_0 - STATPAD_NFL_GAME_0, 'getStatpadGameIdsToday stateless (A-B constant)');
+  ok(statpadIds.baseball != null && statpadIds.football != null && Number(statpadIds.baseball) > 0 && Number(statpadIds.football) > 0, 'getStatpadGameIdsToday returns positive ids');
 
   // ——— parseGameResult: Immaculate ———
   const ib = parseGameResult('Immaculate Grid 42 5/9\nRarity: 0.001');
@@ -1923,8 +2138,13 @@ function runTests() {
   // ——— buildWordleOverallLeaderboard ———
   ok(Array.isArray(buildWordleOverallLeaderboard(null)), 'buildWordle overall null');
   ok(Array.isArray(buildWordleOverallLeaderboard({})), 'buildWordle overall empty');
-  ok(buildWordleOverallLeaderboard({ perUser: { U1: { solvedCount: 5 } } }).length === 1, 'buildWordle one entry');
-  same(buildWordleOverallLeaderboard({ perUser: { U1: { solvedCount: 3 }, U2: { solvedCount: 3 } } })[0].slice(0, 3), '1. ', 'buildWordle tie rank 1');
+  const wOverall = buildWordleOverallLeaderboard({
+    perPuzzle: {
+      1: { submissions: { U1: { solved: true, attempts: 3 } } },
+      2: { submissions: { U1: { solved: true, attempts: 4 } } },
+    },
+  });
+  ok(wOverall.length === 1 && wOverall[0].startsWith('1. <@U1>'), 'buildWordle one entry with score');
 
   // ——— buildConnectionsDailyLeaderboard / Overall ———
   ok(Array.isArray(buildConnectionsDailyLeaderboard(null, '1')), 'buildConnections daily null');
@@ -1937,14 +2157,19 @@ function runTests() {
   const statpadPuzzle = { 1: { submissions: { U1: { percentile: 80 }, U2: { percentile: 90 } } } };
   const pts = computeStatpadPoints(statpadPuzzle, 'baseball');
   ok(pts && pts.U2 === 3 && pts.U1 === 2, 'computeStatpadPoints top 2 get 3 and 2 pts');
-  ok(buildStatpadOverallCompletionsLeaderboard(statpadPuzzle, 'baseball').length === 2, 'buildStatpadOverallCompletions two entries');
+  ok(buildStatpadOverallCompletionsLeaderboard(statpadPuzzle, 'baseball').length === 2, 'buildStatpadOverallCompletions two entries with scores');
 
   // ——— buildImmaculateDailyLeaderboard / buildImmaculateOverallLeaderboard ———
   ok(Array.isArray(buildImmaculateDailyLeaderboard(null, '1')), 'buildImmaculate daily null');
   ok(Array.isArray(buildImmaculateOverallLeaderboard(null)), 'buildImmaculate overall null');
   ok(Array.isArray(buildImmaculateOverallLeaderboard({})), 'buildImmaculate overall empty');
-  const immPerUser = { U1: { solvedCount: 2 } };
-  ok(buildImmaculateOverallLeaderboard(immPerUser).length === 1, 'buildImmaculate overall one entry');
+  const immGame = {
+    perGrid: {
+      1: { submissions: { U1: { rarity: 1, guesses: 4, solved: true } } },
+      2: { submissions: { U1: { rarity: 0.5, guesses: 3, solved: true } } },
+    },
+  };
+  ok(buildImmaculateOverallLeaderboard(immGame).length === 1, 'buildImmaculate overall one entry');
 
   // ——— getChannelData (structure only; uses global data) ———
   ok(typeof getChannelData('__test_nonexistent__') === 'object', 'getChannelData returns object for any id');
