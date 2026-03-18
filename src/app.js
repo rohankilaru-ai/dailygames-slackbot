@@ -171,12 +171,72 @@ function getChannelData(channelId) {
   return data.channels[channelId];
 }
 
+const BACKUP_DIR = path.join(path.dirname(DATA_FILE), 'backups');
+const MAX_BACKUPS = 20;
+
+function createBackup() {
+  try {
+    if (!fs.existsSync(DATA_FILE)) return;
+    if (!fs.existsSync(BACKUP_DIR)) {
+      fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    }
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupFile = path.join(BACKUP_DIR, `leaderboard-${timestamp}.json`);
+    fs.copyFileSync(DATA_FILE, backupFile);
+    
+    // Rotate old backups - keep only MAX_BACKUPS
+    const backups = fs.readdirSync(BACKUP_DIR)
+      .filter(f => f.startsWith('leaderboard-') && f.endsWith('.json'))
+      .sort()
+      .reverse();
+    if (backups.length > MAX_BACKUPS) {
+      backups.slice(MAX_BACKUPS).forEach(old => {
+        fs.unlinkSync(path.join(BACKUP_DIR, old));
+      });
+    }
+  } catch (err) {
+    console.error('createBackup failed:', err?.message || err);
+  }
+}
+
+function listBackups() {
+  try {
+    if (!fs.existsSync(BACKUP_DIR)) return [];
+    return fs.readdirSync(BACKUP_DIR)
+      .filter(f => f.startsWith('leaderboard-') && f.endsWith('.json'))
+      .sort()
+      .reverse();
+  } catch (err) {
+    console.error('listBackups failed:', err?.message || err);
+    return [];
+  }
+}
+
+function restoreBackup(backupName) {
+  try {
+    const backupPath = path.join(BACKUP_DIR, backupName);
+    if (!fs.existsSync(backupPath)) return { error: 'BACKUP_NOT_FOUND' };
+    
+    // Create a backup of current data before restoring
+    createBackup();
+    
+    // Restore
+    fs.copyFileSync(backupPath, DATA_FILE);
+    return { success: true };
+  } catch (err) {
+    console.error('restoreBackup failed:', err?.message || err);
+    return { error: err?.message || 'RESTORE_FAILED' };
+  }
+}
+
 function saveData(payload) {
   try {
     const dir = path.dirname(DATA_FILE);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
+    // Create backup before saving new data
+    createBackup();
     fs.writeFileSync(DATA_FILE, JSON.stringify(payload, null, 2), 'utf8');
     return true;
   } catch (err) {
@@ -1765,6 +1825,32 @@ app.event('app_mention', async ({ event, say, client }) => {
     } catch (err) {
       console.error('post leaderboard hub failed:', err?.message || err);
       await replyToUser(client, event, "I couldn’t create the Leaderboard hub. Try again later.");
+    }
+    return;
+  }
+
+  if (/list backups/i.test(trimmedLower)) {
+    const backups = listBackups();
+    if (backups.length === 0) {
+      await replyToUser(client, event, 'No backups found.');
+    } else {
+      const list = backups.slice(0, 10).map((b, i) => `${i + 1}. \`${b}\``).join('\n');
+      await replyToUser(client, event, `*Available backups (newest first):*\n${list}\n\nTo restore: \`@SAGBDailyPuzzles restore backup <filename>\``);
+    }
+    return;
+  }
+
+  const restoreMatch = trimmedLower.match(/restore backup\s+(\S+)/i);
+  if (restoreMatch) {
+    const backupName = restoreMatch[1];
+    const result = restoreBackup(backupName);
+    if (result.success) {
+      data = loadData();
+      await replyToUser(client, event, `✅ Restored from backup: \`${backupName}\`. Data reloaded.`);
+    } else if (result.error === 'BACKUP_NOT_FOUND') {
+      await replyToUser(client, event, `❌ Backup not found: \`${backupName}\`. Use \`list backups\` to see available backups.`);
+    } else {
+      await replyToUser(client, event, `❌ Restore failed: ${result.error}`);
     }
     return;
   }
