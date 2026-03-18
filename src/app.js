@@ -894,7 +894,17 @@ function assignRanks(sortedEntries, getValue) {
  *   penalty = 1.5 × √(extra_guesses)
  *   5 guesses = 0 penalty, 6 = -1.5 points, 7 = -2.1, 8 = -2.6, 9 = -3.0
  *   This rewards perfection but doesn't harshly punish near-perfect play.
+ *
+ * PARTICIPATION MULTIPLIER (Overall leaderboards):
+ *   multiplier = 0.5 + 0.5 × min(1, games_played / 10)
+ *   1 game = 55%, 5 games = 75%, 10+ games = 100%
+ *   This rewards consistent players over one-hit wonders.
  */
+
+function getParticipationMultiplier(gamesPlayed, threshold = 10) {
+  const n = Math.max(0, gamesPlayed);
+  return 0.5 + 0.5 * Math.min(1, n / threshold);
+}
 
 function buildWordleOverallLeaderboard(wordleData, limit = 10) {
   if (!wordleData) return [];
@@ -922,23 +932,24 @@ function buildWordleOverallLeaderboard(wordleData, limit = 10) {
 
   const entries = Object.entries(userStats)
     .filter(([, s]) => s.gamesPlayed > 0)
-    .map(([userId, s]) => ({
-      userId,
-      avgStars: s.solved > 0 ? s.totalStars / s.solved : 0,
-      solved: s.solved,
-      played: s.gamesPlayed,
-    }));
+    .map(([userId, s]) => {
+      const avgStars = s.solved > 0 ? s.totalStars / s.solved : 0;
+      const multiplier = getParticipationMultiplier(s.gamesPlayed);
+      const effectiveScore = avgStars * multiplier;
+      return { userId, avgStars, effectiveScore, solved: s.solved, played: s.gamesPlayed };
+    });
 
   entries.sort((a, b) => {
-    if (b.avgStars !== a.avgStars) return b.avgStars - a.avgStars;
+    if (b.effectiveScore !== a.effectiveScore) return b.effectiveScore - a.effectiveScore;
     if (b.solved !== a.solved) return b.solved - a.solved;
     return (a.userId || '').localeCompare(b.userId || '');
   });
 
   const sliced = entries.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e.avgStars).map(({ rank, entry }) => {
+  return assignRanks(sliced, (e) => e.effectiveScore).map(({ rank, entry }) => {
     const starsDisplay = entry.avgStars.toFixed(1);
-    return `${rank}. <@${entry.userId}> — avg ${starsDisplay}★ (${entry.solved}/${entry.played} solved)`;
+    const scoreDisplay = entry.effectiveScore.toFixed(1);
+    return `${rank}. <@${entry.userId}> — ${scoreDisplay} pts (avg ${starsDisplay}★, ${entry.played} games)`;
   });
 }
 
@@ -976,9 +987,9 @@ function buildConnectionsDailyLeaderboard(connectionsData, puzzleId, limit = 10)
 
 /**
  * Connections Overall Leaderboard:
- * - Ranked by average solve time (faster = better)
- * - Only counts solved puzzles with valid time
- * - Shows average time and solve count
+ * - Ranked by effective score (speed adjusted by participation)
+ * - Converts time to a 0-100 score (faster = higher), then applies participation multiplier
+ * - Shows effective score, average time, and solve count
  */
 function buildConnectionsOverallSolvedLeaderboard(connectionsData, limit = 10) {
   if (!connectionsData || !connectionsData.perPuzzle) return [];
@@ -1001,26 +1012,28 @@ function buildConnectionsOverallSolvedLeaderboard(connectionsData, limit = 10) {
 
   const entries = Object.entries(userStats)
     .filter(([, s]) => s.solved > 0)
-    .map(([userId, s]) => ({
-      userId,
-      avgTime: s.totalTime / s.solved,
-      solved: s.solved,
-      played: s.played,
-    }));
+    .map(([userId, s]) => {
+      const avgTime = s.totalTime / s.solved;
+      const speedScore = Math.max(0, 100 - avgTime / 3);
+      const multiplier = getParticipationMultiplier(s.played);
+      const effectiveScore = speedScore * multiplier;
+      return { userId, avgTime, speedScore, effectiveScore, solved: s.solved, played: s.played };
+    });
 
   entries.sort((a, b) => {
-    if (a.avgTime !== b.avgTime) return a.avgTime - b.avgTime;
+    if (b.effectiveScore !== a.effectiveScore) return b.effectiveScore - a.effectiveScore;
     if (b.solved !== a.solved) return b.solved - a.solved;
     return (a.userId || '').localeCompare(b.userId || '');
   });
 
   const sliced = entries.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e.avgTime).map(({ rank, entry }) => {
+  return assignRanks(sliced, (e) => e.effectiveScore).map(({ rank, entry }) => {
     const avgSecs = Math.round(entry.avgTime);
     const mins = Math.floor(avgSecs / 60);
     const secs = avgSecs % 60;
     const timeStr = `${mins}:${secs.toString().padStart(2, '0')}`;
-    return `${rank}. <@${entry.userId}> — avg ${timeStr} (${entry.solved}/${entry.played} solved)`;
+    const scoreDisplay = entry.effectiveScore.toFixed(1);
+    return `${rank}. <@${entry.userId}> — ${scoreDisplay} pts (avg ${timeStr}, ${entry.played} games)`;
   });
 }
 
@@ -1094,22 +1107,24 @@ function buildStatpadOverallCompletionsLeaderboard(perPuzzle, type, limit = 10) 
 
   const entries = Object.entries(userStats)
     .filter(([, s]) => s.gamesPlayed > 0)
-    .map(([userId, s]) => ({
-      userId,
-      avgScore: s.totalScore / s.gamesPlayed,
-      gamesPlayed: s.gamesPlayed,
-    }));
+    .map(([userId, s]) => {
+      const avgScore = s.totalScore / s.gamesPlayed;
+      const multiplier = getParticipationMultiplier(s.gamesPlayed);
+      const effectiveScore = avgScore * multiplier;
+      return { userId, avgScore, effectiveScore, gamesPlayed: s.gamesPlayed };
+    });
 
   entries.sort((a, b) => {
-    if (b.avgScore !== a.avgScore) return b.avgScore - a.avgScore;
+    if (b.effectiveScore !== a.effectiveScore) return b.effectiveScore - a.effectiveScore;
     if (b.gamesPlayed !== a.gamesPlayed) return b.gamesPlayed - a.gamesPlayed;
     return (a.userId || '').localeCompare(b.userId || '');
   });
 
   const sliced = entries.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e.avgScore).map(({ rank, entry }) => {
+  return assignRanks(sliced, (e) => e.effectiveScore).map(({ rank, entry }) => {
+    const scoreStr = entry.effectiveScore.toFixed(1);
     const avgStr = entry.avgScore.toFixed(1);
-    return `${rank}. <@${entry.userId}> — avg score ${avgStr} over ${entry.gamesPlayed} game${entry.gamesPlayed === 1 ? '' : 's'}`;
+    return `${rank}. <@${entry.userId}> — ${scoreStr} pts (avg ${avgStr}, ${entry.gamesPlayed} games)`;
   });
 }
 
@@ -1179,23 +1194,24 @@ function buildImmaculateOverallLeaderboard(gameData, limit = 10) {
 
   const entries = Object.entries(userStats)
     .filter(([, s]) => s.gridsPlayed > 0)
-    .map(([userId, s]) => ({
-      userId,
-      avgScore: s.totalScore / s.gridsPlayed,
-      gridsPlayed: s.gridsPlayed,
-      gridsSolved: s.gridsSolved,
-    }));
+    .map(([userId, s]) => {
+      const avgScore = s.totalScore / s.gridsPlayed;
+      const multiplier = getParticipationMultiplier(s.gridsPlayed);
+      const effectiveScore = avgScore * multiplier;
+      return { userId, avgScore, effectiveScore, gridsPlayed: s.gridsPlayed, gridsSolved: s.gridsSolved };
+    });
 
   entries.sort((a, b) => {
-    if (b.avgScore !== a.avgScore) return b.avgScore - a.avgScore;
+    if (b.effectiveScore !== a.effectiveScore) return b.effectiveScore - a.effectiveScore;
     if (b.gridsSolved !== a.gridsSolved) return b.gridsSolved - a.gridsSolved;
     return (a.userId || '').localeCompare(b.userId || '');
   });
 
   const sliced = entries.slice(0, Math.max(0, limit));
-  return assignRanks(sliced, (e) => e.avgScore).map(({ rank, entry }) => {
+  return assignRanks(sliced, (e) => e.effectiveScore).map(({ rank, entry }) => {
+    const scoreStr = entry.effectiveScore.toFixed(1);
     const avgStr = entry.avgScore.toFixed(1);
-    return `${rank}. <@${entry.userId}> — avg score ${avgStr} (${entry.gridsSolved}/${entry.gridsPlayed} solved)`;
+    return `${rank}. <@${entry.userId}> — ${scoreStr} pts (avg ${avgStr}, ${entry.gridsPlayed} games)`;
   });
 }
 
@@ -1659,10 +1675,11 @@ const HELP_RESPONSE = [
   '',
   '*How Scoring Works*',
   '• *Wordle*: Avg stars (1 guess = 6★, 2 = 5★, ..., 6 = 1★)',
-  '• *Connections*: Avg solve time (faster = better)',
-  '• *Statpad*: Score = percentile − small penalty for extra guesses',
-  '  (5 guesses = 0 penalty, 6 = −1.5, 7 = −2.1, 8 = −2.6, etc.)',
-  '• *Immaculate*: Score = (100 − rarity) + (correct × 2)',
+  '• *Connections*: Speed score (faster = better)',
+  '• *Statpad*: Percentile − small penalty for extra guesses',
+  '• *Immaculate*: (100 − rarity) + (correct × 2)',
+  '• *Participation bonus*: Play more to unlock your full score!',
+  '  (1 game = 55%, 5 = 75%, 10+ = 100%)',
   '',
   '*Other*',
   '- `@SAGBDailyPuzzles post today` — manually post today’s puzzle + discussion threads.',
