@@ -11,10 +11,12 @@ const CONNECTIONS_EPOCH = '2024-09-24';
 const STATPAD_BASEBALL_EPOCH = '2026-02-11';
 const STATPAD_NFL_EPOCH = '2026-02-28';
 const STATPAD_NBA_EPOCH = '2026-03-14';
-const IMMACULATE_BASEBALL_EPOCH = '2023-04-04';
-const IMMACULATE_BASKETBALL_EPOCH = '2023-07-25';
-const IMMACULATE_FOOTBALL_EPOCH = '2023-07-20';
-const IMMACULATE_FOOTY_EPOCH = '2023-08-17';
+// Immaculate: grid # = calendar days since grid #1 (Pacific “game date”, same 3am rollover as Statpad).
+// Epochs are calibrated to sports-reference.com live grid numbers (not press “launch” dates — grid #1 predates public launch).
+const IMMACULATE_BASEBALL_EPOCH = '2023-03-31';
+const IMMACULATE_BASKETBALL_EPOCH = '2023-07-22';
+const IMMACULATE_FOOTBALL_EPOCH = '2023-07-17';
+const IMMACULATE_FOOTY_EPOCH = '2023-08-13';
 
 /** @param {{ now?: import('luxon').DateTime, env?: NodeJS.ProcessEnv }} opts */
 function getPuzzleFallbackDate(opts = {}) {

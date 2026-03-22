@@ -194,7 +194,7 @@ Rarity: 0.001
 
 ### Grid ID Calculation
 ```javascript
-const IMMACULATE_BASEBALL_EPOCH = '2023-04-04';
+const IMMACULATE_BASEBALL_EPOCH = '2023-03-31';
 // Uses 3 AM Pacific rollover
 ```
 
@@ -220,7 +220,7 @@ Rarity: 2.5
 
 ### Grid ID Calculation
 ```javascript
-const IMMACULATE_BASKETBALL_EPOCH = '2023-07-25';
+const IMMACULATE_BASKETBALL_EPOCH = '2023-07-22';
 ```
 
 ---
@@ -241,7 +241,7 @@ Rarity: 1.2
 
 ### Grid ID Calculation
 ```javascript
-const IMMACULATE_FOOTBALL_EPOCH = '2023-07-20';
+const IMMACULATE_FOOTBALL_EPOCH = '2023-07-17';
 ```
 
 ---
@@ -262,7 +262,7 @@ Rarity: 0.5
 
 ### Grid ID Calculation
 ```javascript
-const IMMACULATE_FOOTY_EPOCH = '2023-08-17';
+const IMMACULATE_FOOTY_EPOCH = '2023-08-13';
 ```
 
 ---

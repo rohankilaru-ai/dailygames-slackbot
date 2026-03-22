@@ -153,6 +153,17 @@ run('getImmaculateGridIdsToday with fallback at 2am uses previous day (3am logic
   assert.strictEqual(Number(ids2am.footy), Number(ids4am.footy) - 1);
 });
 
+// Pinned to sports-reference.com grid numbers (recalibrate epochs if SR changes numbering).
+run('getImmaculateGridIdsToday matches SR grid numbers for 2026-03-18', () => {
+  const env = { PUZZLE_FALLBACK_DATE: '2026-03-18' };
+  const now = DateTime.fromISO('2026-03-18T12:00:00', { zone: TZ });
+  const ids = getImmaculateGridIdsToday({ now, env });
+  assert.strictEqual(ids.baseball, '1084');
+  assert.strictEqual(ids.basketball, '971');
+  assert.strictEqual(ids.football, '976');
+  assert.strictEqual(ids.footy, '949');
+});
+
 // ---- Format: YYYY-MM-DD is the only supported format ----
 run('PUZZLE_FALLBACK_DATE accepts YYYY-MM-DD', () => {
   const d = getPuzzleFallbackDate({ env: { PUZZLE_FALLBACK_DATE: '2026-12-25' } });
