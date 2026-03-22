@@ -115,12 +115,7 @@
    - Wordle/Connections reset at midnight Pacific
    - Statpad/Immaculate reset at 3 AM Pacific
 
-2. **`PUZZLE_FALLBACK_DATE` is set**
-   - Check env vars for `PUZZLE_FALLBACK_DATE`
-   - Should be unset in production
-   - If set, bot thinks "today" is that date
-
-3. **Wrong game variant detected**
+2. **Wrong game variant detected**
    - Statpad Baseball vs NFL confusion
    - Immaculate grid variant confusion
    - Add emoji (⚾ or 🏈) to help disambiguation

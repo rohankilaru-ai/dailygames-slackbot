@@ -26,12 +26,6 @@ Migrated: removed mistaken Statpad Football #25 entries.
 - **Meaning:** One-time data cleanup ran
 - **Action:** None needed
 
-```
-Puzzle date is pinned to PUZZLE_FALLBACK_DATE=2026-03-15...
-```
-- **Meaning:** Testing override is active
-- **Action:** Remove `PUZZLE_FALLBACK_DATE` for production
-
 #### Runtime
 
 ```

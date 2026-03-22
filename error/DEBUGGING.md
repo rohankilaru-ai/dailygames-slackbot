@@ -107,12 +107,9 @@ console.log('Today Wordle:', getWordlePuzzleIdToday());
 console.log('Today Statpad:', getStatpadGameIdsToday());
 ```
 
-### Simulate Specific Date
+### Simulate a specific puzzle ID (no clock override)
 
-```bash
-# Set fallback date for testing
-PUZZLE_FALLBACK_DATE=2026-03-15 npm start
-```
+Use `PUZZLE_OVERRIDE_*` env vars (see `context/CONFIGURATION.md`) so the bot accepts a fixed puzzle number without changing system time.
 
 ## Data Inspection
 

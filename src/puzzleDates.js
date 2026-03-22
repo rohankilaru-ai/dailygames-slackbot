@@ -1,5 +1,21 @@
 'use strict';
 
+/**
+ * Two “what day is it for puzzles?” clocks (both use America/Los_Angeles, DST-aware):
+ *
+ * 1) Midnight Pacific — Wordle, NYT Connections (Sports Edition)
+ *    - Game day = calendar day in LA after local midnight.
+ *    - Used by: getWordlePuzzleIdToday, getConnectionsPuzzleIdToday
+ *
+ * 2) 3:00 AM Pacific — Statpad, Immaculate Grid (all four)
+ *    - Before 3am → still *yesterday’s* game day; from 3am → today’s game day.
+ *    - Matches SR’s “new grid at 6am ET” in local Pacific terms.
+ *    - Used by: getStatpadGameIdsToday, getImmaculateGridIdsToday
+ *
+ * Around midnight–3am Pacific, Wordle/Connections can be on calendar *day D* while Statpad/
+ * Immaculate are still on game date *D−1* (until 3am). That is intentional, not a bug.
+ */
+
 const { DateTime } = require('luxon');
 
 const TZ = 'America/Los_Angeles';
@@ -18,34 +34,17 @@ const IMMACULATE_BASKETBALL_EPOCH = '2023-07-25';
 const IMMACULATE_FOOTBALL_EPOCH = '2023-07-20';
 const IMMACULATE_FOOTY_EPOCH = '2023-08-16';
 
-/** @param {{ now?: import('luxon').DateTime, env?: NodeJS.ProcessEnv }} opts */
-function getPuzzleFallbackDate(opts = {}) {
-  const env = opts.env ?? process.env;
-  const raw = env.PUZZLE_FALLBACK_DATE;
-  if (raw == null || String(raw).trim() === '') return null;
-  const s = String(raw).trim();
-  const dt = DateTime.fromISO(s, { zone: TZ });
-  if (!dt.isValid) return null;
-  return dt.startOf('day');
-}
-
-/** @param {{ now?: import('luxon').DateTime, env?: NodeJS.ProcessEnv }} opts */
+/** @param {{ now?: import('luxon').DateTime }} opts */
 function getMidnightPacificDate(opts = {}) {
-  const fallback = getPuzzleFallbackDate(opts);
-  if (fallback != null) return fallback;
   const now = opts.now ?? DateTime.now();
   return now.setZone(TZ).startOf('day');
 }
 
-/** @param {{ now?: import('luxon').DateTime, env?: NodeJS.ProcessEnv }} opts */
+/** @param {{ now?: import('luxon').DateTime }} opts */
 function get3amPacificGameDate(opts = {}) {
-  const fallback = getPuzzleFallbackDate(opts);
   const now = (opts.now ?? DateTime.now()).setZone(TZ);
   const rollover = now.set({ hour: 3, minute: 0, second: 0, millisecond: 0 });
   const before3am = now < rollover;
-  if (fallback != null) {
-    return before3am ? fallback.minus({ days: 1 }) : fallback;
-  }
   const gameDate = before3am ? now.minus({ days: 1 }) : now;
   return gameDate.startOf('day');
 }
@@ -140,7 +139,6 @@ function getImmaculateGridIdsToday(opts = {}) {
 
 module.exports = {
   TZ,
-  getPuzzleFallbackDate,
   getMidnightPacificDate,
   get3amPacificGameDate,
   getWordlePuzzleIdToday,

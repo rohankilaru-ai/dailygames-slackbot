@@ -16,7 +16,6 @@
 |----------|--------|---------|---------|
 | `DAILY_GAMES_CHANNEL_ID` | Channel ID(s) | (none) | Default channel(s) for daily posts. Comma-separated for multiple. |
 | `LEADERBOARD_FILE` | File path | `data/leaderboard.json` | Location of persistent data file |
-| `PUZZLE_FALLBACK_DATE` | `YYYY-MM-DD` | (none) | Pin "today" to a specific date (testing only) |
 
 ### Puzzle Overrides (Testing/Debug)
 

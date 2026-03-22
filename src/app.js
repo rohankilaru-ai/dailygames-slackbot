@@ -314,12 +314,6 @@ try {
     });
     saveData(data);
   }
-  if (process.env.PUZZLE_FALLBACK_DATE) {
-    console.warn(
-      `Puzzle date is pinned to PUZZLE_FALLBACK_DATE=${process.env.PUZZLE_FALLBACK_DATE}. ` +
-      'Clear this variable in Railway to use the real current date so Statpad/Connections/Immaculate accept today\'s puzzles.',
-    );
-  }
 } catch (err) {
   console.error('Startup init failed:', err?.message || err);
 }
