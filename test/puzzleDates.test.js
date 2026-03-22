@@ -153,15 +153,25 @@ run('getImmaculateGridIdsToday with fallback at 2am uses previous day (3am logic
   assert.strictEqual(Number(ids2am.footy), Number(ids4am.footy) - 1);
 });
 
-// Pinned to sports-reference.com grid numbers (recalibrate epochs if SR changes numbering).
-run('getImmaculateGridIdsToday matches SR grid numbers for 2026-03-18', () => {
-  const env = { PUZZLE_FALLBACK_DATE: '2026-03-18' };
-  const now = DateTime.fromISO('2026-03-18T12:00:00', { zone: TZ });
+// Pinned grid #s for Pacific game date 2026-03-21 (e.g. Sun Mar 22 12:04am PT = before 3am → still game date Mar 21).
+run('getImmaculateGridIdsToday matches SR grid numbers for game date 2026-03-21', () => {
+  const env = { PUZZLE_FALLBACK_DATE: '2026-03-21' };
+  const now = DateTime.fromISO('2026-03-21T12:00:00', { zone: TZ });
   const ids = getImmaculateGridIdsToday({ now, env });
   assert.strictEqual(ids.baseball, '1084');
   assert.strictEqual(ids.basketball, '971');
   assert.strictEqual(ids.football, '976');
   assert.strictEqual(ids.footy, '949');
+});
+
+run('getImmaculateGridIdsToday before 3am uses previous calendar day as game date', () => {
+  const now = DateTime.fromISO('2026-03-22T00:04:00', { zone: TZ });
+  const ids = getImmaculateGridIdsToday({ now });
+  const idsMar21 = getImmaculateGridIdsToday({
+    now: DateTime.fromISO('2026-03-21T12:00:00', { zone: TZ }),
+  });
+  assert.strictEqual(ids.baseball, idsMar21.baseball);
+  assert.strictEqual(ids.footy, idsMar21.footy);
 });
 
 // ---- Format: YYYY-MM-DD is the only supported format ----
