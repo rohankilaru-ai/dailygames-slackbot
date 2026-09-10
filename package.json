@@ -1,12 +1,22 @@
 {
   "name": "dailygames-slackbot",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Slack bot for daily games and fun in your workspace",
   "main": "src/app.js",
+  "bin": {
+    "dailygames": "bin/dailygames.js"
+  },
   "scripts": {
     "start": "node src/app.js",
     "dev": "node --watch src/app.js",
-    "test": "node test/puzzleDates.test.js"
+    "test": "node test/puzzleDates.test.js",
+    "setup": "node bin/dailygames.js setup",
+    "doctor": "node bin/dailygames.js doctor",
+    "channel:add": "node bin/dailygames.js channels add",
+    "channel:remove": "node bin/dailygames.js channels remove",
+    "channels": "node bin/dailygames.js channels list",
+    "channels:browse": "node bin/dailygames.js channels browse",
+    "postinstall": "node -e \"try{require('fs').chmodSync('bin/dailygames.js',0o755)}catch(e){}\""
   },
   "keywords": [
     "slack",

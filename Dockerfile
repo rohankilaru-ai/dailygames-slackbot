@@ -8,9 +8,10 @@ WORKDIR /app
 COPY package.json package-lock.json* ./
 RUN npm ci --omit=dev
 
-# Copy app and ensure data directory exists
+# Copy app, CLI, and ensure data directory exists
 COPY src ./src
-RUN mkdir -p data
+COPY bin ./bin
+RUN mkdir -p data && chmod +x bin/dailygames.js
 
 ENV NODE_ENV=production
 CMD ["npm", "start"]

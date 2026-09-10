@@ -18,8 +18,8 @@
 
 ## 3. Where you’re testing & “@bot help” did nothing
 
-- **Use the real bot name:** e.g. `@SAGBDailyPuzzles help`, not literally “@bot”.
-- **Channel:** The bot must be in the channel. Run `/invite @SAGBDailyPuzzles`, then in that channel type `@SAGBDailyPuzzles help`.
+- **Use the real bot name:** e.g. `@YourBotName help`, not literally “@bot”. Run `npm run doctor` to see your bot’s display name.
+- **Channel:** The bot must be in the channel. Run `/invite @YourBotName`, then in that channel type `@YourBotName help`.
 - **Reply is “Only visible to you”:** In a channel (no thread), the bot sends an **ephemeral** reply. Look for a gray “Only visible to you” area — the help text is there.
 - **DM with the bot:** If you’re in a 1:1 DM with the app and said “help”, the bot now handles that too. Try “help” or “leaderboard” in the DM. If it still doesn’t respond, use a **channel** and `@SAGBDailyPuzzles help` instead.
 
@@ -31,7 +31,8 @@
 | Redeployed after changing variables | Railway → Deployments → Redeploy |
 | Logs show “Daily Games Slack bot is running” and “Now connected to Slack” | Railway → Deployments → View Logs |
 | Event `app_mention` is subscribed | Slack app → Event Subscriptions |
-| Bot is in the channel | In channel: `/invite @SAGBDailyPuzzles` |
+| Bot is in the channel | In channel: `/invite @YourBotName` |
+| Channel registered for daily posts | `npm run channels` or `npm run channel:add -- #channel` |
 | You’re typing in a channel where the bot was invited | Same channel as `/invite` |
 
 If you’re still stuck, copy the **exact** error or log line from Railway (or a screenshot of the logs) and use that to narrow it down.

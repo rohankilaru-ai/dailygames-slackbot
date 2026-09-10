@@ -47,6 +47,11 @@ const {
   getStatpadGameIdsToday,
   getImmaculateGridIdsToday,
 } = require('./puzzleDates');
+const ds = require('./lib/dataStore');
+
+function botTag() {
+  return `@${process.env.SLACK_BOT_DISPLAY_NAME || 'Daily Games'}`;
+}
 
 /** Safety: return { allowed: false, message } if parsed puzzle/grid is not today's (prevents past puzzles passed as today). */
 function ensurePuzzleIsFromToday(parsed) {
@@ -96,153 +101,15 @@ function ensurePuzzleIsFromToday(parsed) {
   return { allowed: true };
 }
 
-const DATA_FILE =
-  process.env.LEADERBOARD_FILE ||
-  path.join(__dirname, '..', 'data', 'leaderboard.json');
-
-function emptyChannelData() {
-  return {
-    wordle: { perPuzzle: {}, perUser: {} },
-    connections: { perPuzzle: {}, perUser: {} },
-    statpadBaseball: { perPuzzle: {}, perUser: {} },
-    statpadFootball: { perPuzzle: {}, perUser: {} },
-    statpadNba: { perPuzzle: {}, perUser: {} },
-    immaculateBaseball: { perGrid: {}, perUser: {} },
-    immaculateBasketball: { perGrid: {}, perUser: {} },
-    immaculateFootball: { perGrid: {}, perUser: {} },
-    immaculateFooty: { perGrid: {}, perUser: {} },
-  };
-}
-
-function loadData() {
-  try {
-    const raw = fs.readFileSync(DATA_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed === 'object' &&
-      !Array.isArray(parsed) &&
-      typeof parsed.channels === 'object' &&
-      parsed.channels !== null &&
-      !Array.isArray(parsed.channels) &&
-      Array.isArray(parsed.dailyChannels)
-    ) {
-      return parsed;
-    }
-    const migrated = {
-      channels: {},
-      dailyChannels: [],
-    };
-    const legacy = emptyChannelData();
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      if (parsed.wordle) legacy.wordle = parsed.wordle;
-      if (parsed.connections) legacy.connections = parsed.connections;
-      if (parsed.statpadBaseball) legacy.statpadBaseball = parsed.statpadBaseball;
-      if (parsed.statpadFootball) legacy.statpadFootball = parsed.statpadFootball;
-      if (parsed.statpadNba) legacy.statpadNba = parsed.statpadNba;
-      if (parsed.immaculateBaseball) legacy.immaculateBaseball = parsed.immaculateBaseball;
-      if (parsed.immaculateBasketball) legacy.immaculateBasketball = parsed.immaculateBasketball;
-      if (parsed.immaculateFootball) legacy.immaculateFootball = parsed.immaculateFootball;
-      if (parsed.immaculateFooty) legacy.immaculateFooty = parsed.immaculateFooty;
-    }
-    const targetId = DAILY_GAMES_CHANNEL_IDS[0] || '__legacy__';
-    migrated.channels[targetId] = legacy;
-    DAILY_GAMES_CHANNEL_IDS.forEach((id) => {
-      if (!migrated.dailyChannels.includes(id)) migrated.dailyChannels.push(id);
-    });
-    return migrated;
-  } catch (err) {
-    if (err.code !== 'ENOENT') {
-      console.error('loadData failed:', err?.message || err);
-    }
-    return {
-      channels: {},
-      dailyChannels: [],
-    };
-  }
-}
+const DATA_FILE = ds.DATA_FILE;
+const emptyChannelData = ds.emptyChannelData;
+const loadData = ds.loadData;
+const saveData = ds.saveData;
+const listBackups = ds.listBackups;
+const restoreBackup = ds.restoreBackup;
 
 function getChannelData(channelId) {
-  if (channelId == null || channelId === '') return null;
-  if (!data.channels) data.channels = {};
-  if (!data.channels[channelId]) {
-    data.channels[channelId] = emptyChannelData();
-  }
-  return data.channels[channelId];
-}
-
-const BACKUP_DIR = path.join(path.dirname(DATA_FILE), 'backups');
-const MAX_BACKUPS = 20;
-
-function createBackup() {
-  try {
-    if (!fs.existsSync(DATA_FILE)) return;
-    if (!fs.existsSync(BACKUP_DIR)) {
-      fs.mkdirSync(BACKUP_DIR, { recursive: true });
-    }
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const backupFile = path.join(BACKUP_DIR, `leaderboard-${timestamp}.json`);
-    fs.copyFileSync(DATA_FILE, backupFile);
-    
-    // Rotate old backups - keep only MAX_BACKUPS
-    const backups = fs.readdirSync(BACKUP_DIR)
-      .filter(f => f.startsWith('leaderboard-') && f.endsWith('.json'))
-      .sort()
-      .reverse();
-    if (backups.length > MAX_BACKUPS) {
-      backups.slice(MAX_BACKUPS).forEach(old => {
-        fs.unlinkSync(path.join(BACKUP_DIR, old));
-      });
-    }
-  } catch (err) {
-    console.error('createBackup failed:', err?.message || err);
-  }
-}
-
-function listBackups() {
-  try {
-    if (!fs.existsSync(BACKUP_DIR)) return [];
-    return fs.readdirSync(BACKUP_DIR)
-      .filter(f => f.startsWith('leaderboard-') && f.endsWith('.json'))
-      .sort()
-      .reverse();
-  } catch (err) {
-    console.error('listBackups failed:', err?.message || err);
-    return [];
-  }
-}
-
-function restoreBackup(backupName) {
-  try {
-    const backupPath = path.join(BACKUP_DIR, backupName);
-    if (!fs.existsSync(backupPath)) return { error: 'BACKUP_NOT_FOUND' };
-    
-    // Create a backup of current data before restoring
-    createBackup();
-    
-    // Restore
-    fs.copyFileSync(backupPath, DATA_FILE);
-    return { success: true };
-  } catch (err) {
-    console.error('restoreBackup failed:', err?.message || err);
-    return { error: err?.message || 'RESTORE_FAILED' };
-  }
-}
-
-function saveData(payload) {
-  try {
-    const dir = path.dirname(DATA_FILE);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    // Create backup before saving new data
-    createBackup();
-    fs.writeFileSync(DATA_FILE, JSON.stringify(payload, null, 2), 'utf8');
-    return true;
-  } catch (err) {
-    console.error('saveData failed:', err?.message || err);
-    return false;
-  }
+  return ds.ensureChannelData(data, channelId);
 }
 
 let data = loadData();
@@ -307,11 +174,8 @@ try {
     saveData(data);
     console.log('Migrated: fixed Kian Statpad Baseball #36 (percentile 0 -> 70.9).');
   }
-  if (data.channels && data.dailyChannels && !data.dailyChannels.length && DAILY_GAMES_CHANNEL_IDS.length) {
-    DAILY_GAMES_CHANNEL_IDS.forEach((channelId) => {
-      if (!data.channels[channelId]) data.channels[channelId] = emptyChannelData();
-      if (!data.dailyChannels.includes(channelId)) data.dailyChannels.push(channelId);
-    });
+  if (!data.dailyChannels?.length && ds.getEnvChannelIds().length) {
+    data = loadData();
     saveData(data);
   }
 } catch (err) {
@@ -1270,11 +1134,7 @@ function buildImmaculateOverallLeaderboard(gameData, limit = 10) {
 }
 
 function getDailyChannelsList() {
-  const list = [...(data.dailyChannels || [])];
-  DAILY_GAMES_CHANNEL_IDS.forEach((id) => {
-    if (id && !list.includes(id)) list.push(id);
-  });
-  return list;
+  return ds.listRegisteredChannels(data);
 }
 
 const DAILY_GAMES_LIST = [
@@ -1325,7 +1185,7 @@ async function postDailyGames() {
         channel: channelId,
         ...opts,
         text:
-          ':clipboard: *Post your scores here*\n\nReply below and tag *@SAGBDailyPuzzles* with your result to log your score. You can paste your share (Wordle, Connections, Statpad, Immaculate) and say `log`, or paste the share and @SAGBDailyPuzzles in the same message. I\'ll detect which puzzle it is and update the leaderboard.',
+          `:clipboard: *Post your scores here*\n\nReply below and tag *${botTag()}* with your result to log your score. You can paste your share (Wordle, Connections, Statpad, Immaculate) and say \`log\`, or paste the share and ${botTag()} in the same message. I'll detect which puzzle it is and update the leaderboard.`,
         blocks: [
           {
             type: 'header',
@@ -1337,9 +1197,9 @@ async function postDailyGames() {
             text: {
               type: 'mrkdwn',
               text:
-                'Reply below and tag *@SAGBDailyPuzzles* with your result to log your score.\n\n' +
+                `Reply below and tag *${botTag()}* with your result to log your score.\n\n` +
                 '• Paste your share (Wordle, Connections, Statpad, or Immaculate) and say `log`, or\n' +
-                '• Paste the share and @SAGBDailyPuzzles in the same message.\n\n' +
+                `• Paste the share and ${botTag()} in the same message.\n\n` +
                 "I'll detect which puzzle it is and update the leaderboard.",
             },
           },
@@ -1356,7 +1216,7 @@ async function postDailyGames() {
         channel: channelId,
         ...opts,
         text:
-          ':trophy: *Leaderboards* — Reply in this thread and tag @SAGBDailyPuzzles with a command to see leaderboards. You can also use @SAGBDailyPuzzles help here. I\'ll reply in this thread (only you see leaderboard content).',
+          `:trophy: *Leaderboards* — Reply in this thread and tag ${botTag()} with a command to see leaderboards. You can also use ${botTag()} help here. I'll reply in this thread (only you see leaderboard content).`,
         blocks: [
           {
             type: 'header',
@@ -1368,13 +1228,13 @@ async function postDailyGames() {
             text: {
               type: 'mrkdwn',
               text:
-                'Reply in this thread and tag *@SAGBDailyPuzzles* with a command:\n\n' +
+                `Reply in this thread and tag *${botTag()}* with a command:\n\n` +
                 '• `leaderboard wordle`\n' +
                 '• `leaderboard sports connections`\n' +
                 '• `leaderboard statpad` / `leaderboard statpad nfl` / `leaderboard statpad nba`\n' +
                 '• `leaderboard immaculate baseball` (or basketball, football, footy)\n' +
                 '• `leaderboard help` — how scoring works\n\n' +
-                'You can also use *@SAGBDailyPuzzles help* here. I\'ll reply in this thread.',
+                `You can also use *${botTag()} help* here. I'll reply in this thread.`,
             },
           },
         ],
@@ -1404,12 +1264,8 @@ app.event('member_joined_channel', async ({ event, context }) => {
   if (!botUserId || event.user !== botUserId) return;
   const channelId = event.channel;
   if (channelId == null || channelId === '') return;
-  if (!data.dailyChannels) data.dailyChannels = [];
-  if (!data.dailyChannels.includes(channelId)) {
-    data.dailyChannels.push(channelId);
-  }
-  getChannelData(channelId);
-  saveData(data);
+  const result = ds.registerChannel(channelId);
+  if (result.ok) data = result.data;
 });
 
 app.command('/dailygame', async ({ ack, respond }) => {
@@ -1740,42 +1596,45 @@ async function handleLeaderboardQuery(text, event, client) {
   await replyToUser(
     client,
     event,
-    'I can show leaderboards for `wordle`, `sports connections`, `statpad`, `statpad nfl`, and `statpad nba`. For example: `@SAGBDailyPuzzles leaderboard sports connections`.',
+    `I can show leaderboards for \`wordle\`, \`sports connections\`, \`statpad\`, \`statpad nfl\`, and \`statpad nba\`. For example: \`${botTag()} leaderboard sports connections\`.`,
   );
 }
 
-const HELP_RESPONSE = [
-  '*SAGB Daily Puzzles — help*',
-  '',
-  'Leaderboards and logged results are *per channel* (each channel has its own).',
-  '',
-  '*Logging results*',
-  '- Reply in a puzzle scores thread with your share (Wordle / Sports Connections / Statpad).',
-  '- Then send `@SAGBDailyPuzzles log` in the same thread, or paste the share and mention together in one message.',
-  '',
-  '*Leaderboards*',
-  '- `@SAGBDailyPuzzles leaderboard wordle` — overall Wordle (most solved).',
-  '- `@SAGBDailyPuzzles leaderboard sports connections` — today’s Sports Connections fastest times + overall solved.',
-  '- `@SAGBDailyPuzzles leaderboard statpad` — Statpad Baseball daily + overall avg.',
-  '- `@SAGBDailyPuzzles leaderboard statpad nfl` — Statpad NFL daily + overall avg.',
-  '- `@SAGBDailyPuzzles leaderboard statpad nba` — Statpad NBA daily + overall avg.',
-  '- `@SAGBDailyPuzzles leaderboard immaculate baseball` — Immaculate Baseball daily + overall avg.',
-  '- `@SAGBDailyPuzzles leaderboard immaculate basketball` — Immaculate Men’s Basketball daily + overall avg.',
-  '- `@SAGBDailyPuzzles leaderboard immaculate football` — Immaculate Football daily + overall avg.',
-  '- `@SAGBDailyPuzzles leaderboard immaculate footy` — Immaculate Footy (soccer) daily + overall avg.',
-  '',
-  '*How Scoring Works*',
-  '• *Wordle*: Avg stars (1 guess = 6★, 2 = 5★, ..., 6 = 1★)',
-  '• *Connections*: Speed score (faster = better)',
-  '• *Statpad*: Percentile − small penalty for extra guesses',
-  '• *Immaculate*: (100 − rarity) + (correct × 2)',
-  '• *Participation bonus*: Play more to unlock your full score!',
-  '  (1 game = 55%, 5 = 75%, 10+ = 100%)',
-  '',
-  '*Other*',
-  '- `@SAGBDailyPuzzles post today` — manually post today’s puzzle + discussion threads.',
-  '- `@SAGBDailyPuzzles post leaderboard hub` — create a dedicated thread to run leaderboard commands in.',
-].join('\n');
+function buildHelpResponse() {
+  const tag = botTag();
+  return [
+    '*Daily Puzzles — help*',
+    '',
+    'Leaderboards and logged results are *per channel* (each channel has its own).',
+    '',
+    '*Logging results*',
+    '- Reply in a puzzle scores thread with your share (Wordle / Sports Connections / Statpad).',
+    `- Then send \`${tag} log\` in the same thread, or paste the share and mention together in one message.`,
+    '',
+    '*Leaderboards*',
+    `- \`${tag} leaderboard wordle\` — overall Wordle (most solved).`,
+    `- \`${tag} leaderboard sports connections\` — today’s Sports Connections fastest times + overall solved.`,
+    `- \`${tag} leaderboard statpad\` — Statpad Baseball daily + overall avg.`,
+    `- \`${tag} leaderboard statpad nfl\` — Statpad NFL daily + overall avg.`,
+    `- \`${tag} leaderboard statpad nba\` — Statpad NBA daily + overall avg.`,
+    `- \`${tag} leaderboard immaculate baseball\` — Immaculate Baseball daily + overall avg.`,
+    `- \`${tag} leaderboard immaculate basketball\` — Immaculate Men’s Basketball daily + overall avg.`,
+    `- \`${tag} leaderboard immaculate football\` — Immaculate Football daily + overall avg.`,
+    `- \`${tag} leaderboard immaculate footy\` — Immaculate Footy (soccer) daily + overall avg.`,
+    '',
+    '*How Scoring Works*',
+    '• *Wordle*: Avg stars (1 guess = 6★, 2 = 5★, ..., 6 = 1★)',
+    '• *Connections*: Speed score (faster = better)',
+    '• *Statpad*: Percentile − small penalty for extra guesses',
+    '• *Immaculate*: (100 − rarity) + (correct × 2)',
+    '• *Participation bonus*: Play more to unlock your full score!',
+    '  (1 game = 55%, 5 = 75%, 10+ = 100%)',
+    '',
+    '*Other*',
+    `- \`${tag} post today\` — manually post today’s puzzle + discussion threads.`,
+    `- \`${tag} post leaderboard hub\` — create a dedicated thread to run leaderboard commands in.`,
+  ].join('\n');
+}
 
 app.event('app_mention', async ({ event, say, client }) => {
   try {
@@ -1789,7 +1648,7 @@ app.event('app_mention', async ({ event, say, client }) => {
   const trimmedLower = cleaned.trim().toLowerCase();
 
   if (/help\b/i.test(trimmedLower)) {
-    await replyToUser(client, event, HELP_RESPONSE);
+    await replyToUser(client, event, buildHelpResponse());
     return;
   }
 
@@ -1809,7 +1668,7 @@ app.event('app_mention', async ({ event, say, client }) => {
       channel: channelId,
       text:
         '*Leaderboard hub*\n' +
-        'Reply in this thread with `@SAGBDailyPuzzles leaderboard ...` to see private leaderboards without cluttering the main channel.',
+        `Reply in this thread with \`${botTag()} leaderboard ...\` to see private leaderboards without cluttering the main channel.`,
     });
       await replyToUser(
         client,
@@ -1829,7 +1688,7 @@ app.event('app_mention', async ({ event, say, client }) => {
       await replyToUser(client, event, 'No backups found.');
     } else {
       const list = backups.slice(0, 10).map((b, i) => `${i + 1}. \`${b}\``).join('\n');
-      await replyToUser(client, event, `*Available backups (newest first):*\n${list}\n\nTo restore: \`@SAGBDailyPuzzles restore backup <filename>\``);
+      await replyToUser(client, event, `*Available backups (newest first):*\n${list}\n\nTo restore: \`${botTag()} restore backup <filename>\``);
     }
     return;
   }
@@ -1885,8 +1744,8 @@ app.event('app_mention', async ({ event, say, client }) => {
       event,
       'I could not detect a supported game result. Either:\n' +
         '• Paste your Wordle / Sports Connections / Statpad share *in the same message* where you @mention me, or\n' +
-        '• Reply in the puzzle thread with your share, then send `@SAGBDailyPuzzles log` in the same thread and I will scan your earlier messages there.\n' +
-        'You can also send `@SAGBDailyPuzzles help` to see all commands.',
+        `• Reply in the puzzle thread with your share, then send \`${botTag()} log\` in the same thread and I will scan your earlier messages there.\n` +
+        `You can also send \`${botTag()} help\` to see all commands.`,
     );
     return;
   }
@@ -2233,7 +2092,7 @@ app.event('app_mention', async ({ event, say, client }) => {
     await replyToUser(
       client,
       event,
-      'Hi! You can share a Wordle, Sports Connections, or Statpad result and @mention me to record it, or ask for a leaderboard (e.g. `leaderboard wordle`). Try `@SAGBDailyPuzzles help` for more.',
+      `Hi! You can share a Wordle, Sports Connections, or Statpad result and @mention me to record it, or ask for a leaderboard (e.g. \`leaderboard wordle\`). Try \`${botTag()} help\` for more.`,
     );
     return;
   }
@@ -2246,7 +2105,7 @@ app.event('app_mention', async ({ event, say, client }) => {
   } catch (err) {
     console.error('app_mention handler error:', err?.message || err, err?.stack);
     try {
-      if (client && event) await replyToUser(client, event, "Something went wrong. Try again or say `@SAGBDailyPuzzles help`.");
+      if (client && event) await replyToUser(client, event, `Something went wrong. Try again or say \`${botTag()} help\`.`);
     } catch (_) {}
   }
 });
@@ -2282,7 +2141,7 @@ app.message(/help|leaderboard/i, async ({ message, client }) => {
   const event = { channel: message.channel, user: message.user, thread_ts: message.thread_ts };
   try {
     if (/help/i.test(text)) {
-      await replyToUser(client, event, HELP_RESPONSE);
+      await replyToUser(client, event, buildHelpResponse());
       return;
     }
     if (/leaderboard/i.test(text)) {
@@ -2465,6 +2324,21 @@ if (process.env.RUN_TESTS === '1') {
 } else {
   (async () => {
     try {
+      const { fetchBotIdentity } = require('./lib/slackApi');
+      try {
+        const identity = await fetchBotIdentity();
+        process.env.SLACK_BOT_DISPLAY_NAME = identity.displayName;
+        console.log(`Bot identity: ${identity.displayName} (${identity.mention})`);
+      } catch (identityErr) {
+        console.warn('Could not fetch bot display name:', identityErr?.message || identityErr);
+      }
+      ds.ensureDataDirs();
+      data = loadData();
+      const channels = ds.listRegisteredChannels(data);
+      console.log(`Registered daily channels: ${channels.length}${channels.length ? ` (${channels.join(', ')})` : ''}`);
+      if (!channels.length) {
+        console.warn('No channels yet — run: npm run channel:add -- #your-channel');
+      }
       await app.start();
       console.log('Daily Games Slack bot is running.');
     } catch (err) {
