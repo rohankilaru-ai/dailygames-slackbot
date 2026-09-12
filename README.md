@@ -1,4 +1,4 @@
-# Daily Games Slack Bot
+# SportsGrid
 
 A Slack bot that posts **daily puzzle threads** (Wordle, Connections, Statpad, Immaculate Grid) and tracks scores with per-channel leaderboards.
 
